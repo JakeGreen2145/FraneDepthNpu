@@ -43,6 +43,16 @@ while the page around it stays Chrome's.
    2.25 times the pixels, and sends the thumbstick's scrolling on to Chrome
    with XSendEvent (Chrome drops most of it, as the laser and the scrolling
    arrive from two input devices).
+
+   In a Frametop desktop, Chrome needs to use Xwayland (`--ozone-platform=x11`).
+   Run the companion with that desktop's `DISPLAY` and `XAUTHORITY`. It
+   recognizes the Frametop session from its runtime or Xauthority directory,
+   or from an explicitly configured `FD_FRAMETOP_DISPLAY`. It translates the
+   browser's video rectangle into desktop coordinates and uses the RandR
+   output `WL-N` to place it on `frametop.screen.N+1`. The desktop path pauses
+   when the browser loses focus or the video crosses an output boundary.
+   Frametop's separately floated windows have different overlay keys and
+   texture crops and need their own mapping.
 4. **Reading.** A reader thread with its own X connection takes Chrome's
    window as soon as it changed (it waits for XDamage reports, then 2 ms for
    the rest of the frame's damage; a forced look every 250 ms) and wakes the
@@ -78,6 +88,17 @@ while the page around it stays Chrome's.
    when its own began. While a video plays a picture goes in as it arrives
    (one kept from an earlier loop was up to a frame old), stamped with the
    time it was read.
+
+   In optional QNN HTP or direct Hexagon NPU mode, the companion saves up to
+   four pictures in its own GPU textures, which are independent of the window
+   buffers Chrome reuses. It downsamples the saved picture for inference and
+   draws it with the map for the same job and capture timestamp. Captures wait
+   in order and new captures are dropped and counted when there is no free
+   slot. This matches the pictures FrameDepth actually captures. Measuring
+   source frames lost in browser presentation or capture requires a marked
+   clip. Start the direct NPU path with
+   `--npu-model /run/framedepth-npud/depth.sock`; its zero-copy Unix socket
+   and memfd client is in `companion/npu_depth.cpp`.
 6. **Stereo (GPU, OpenGL through zink).** Guided upsample of the depth map
    (joint bilateral, Moonlight XR), then for each eye an occlusion-aware
    warp: along each row, every surface that lands on this pixel is found and

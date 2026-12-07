@@ -7,3 +7,8 @@
 *.svg text
 *.bin binary
 *.tflite binary
+*.zdi8 binary
+*.zdnpu binary
+*.fjob binary
+*.npy binary
+*.so binary

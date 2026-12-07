@@ -64,6 +64,8 @@ extern "C" {
 #include <sys/stat.h>
 
 #include <X11/extensions/XShm.h>
+#include "frametop_panel.hpp"
+#include "matched_frames.hpp"
 
 static std::atomic<bool> g_stop{false};
 static void onSignal(int) { g_stop = true; }
@@ -275,8 +277,6 @@ static bool nextMessage(Client& c, int& opcode, std::string& payload, bool& clos
 // a left and a right eye image (as Moonlight XR's warp: source x = x -
 // disparity * (depth - convergence)), and shows them side by side in an overlay
 // placed 1 cm in front of the same pixels of Chrome's SteamVR window overlay.
-
-struct Rect { int x = 0, y = 0, w = 0, h = 0; bool visible = false; };
 
 struct Shared {
     std::mutex m;
@@ -1214,12 +1214,19 @@ struct VrView {
     float placedCurvature = -1;
     float placedWidth = 0, placedPos[3] = {0, 0, 0};   // the last placement (metres), for --dump
     int winW = 0, winH = 0;   // Chrome's X window, pixels (set by the loop)
+    FrametopPanel desktopPanel;
     // Window pixels to the parent overlay's coordinates (0..1, top first). A
     // dashboard window's overlay is the window itself; a program started
     // from Steam's library is shown scaled to fill its display (aspect
     // kept), so its 1280x720 window filled a 1920x1080 overlay and the 3D sat
     // at two thirds of its size in the top left (2026-10-29)
     void toOverlay(const vr::HmdVector2_t& scale, float x, float y, float& u, float& v) const {
+        if (desktopPanel.number) {
+            const Rect& window = desktopPanel.window;
+            u = (window.x + x) / window.w;
+            v = (window.y + y) / window.h;
+            return;
+        }
         float s = 1, ox = 0, oy = 0;
         if (winW > 0 && winH > 0 && (winW < scale.v[0] - 1 || winH < scale.v[1] - 1)) {
             s = std::min(scale.v[0] / winW, scale.v[1] / winH);
@@ -1234,6 +1241,8 @@ struct VrView {
         float u0, u1, top, bottom;
         toOverlay(scale, r.x, r.y, u0, top);
         toOverlay(scale, r.x + r.w, r.y + r.h, u1, bottom);
+        if (desktopPanel.number && !(u0 >= 0 && u1 <= 1 && top >= 0 && bottom <= 1 && u1 > u0 && bottom > top))
+            return false;
         const float uc = (u0 + u1) * 0.5f, vc = 1.0f - (top + bottom) * 0.5f;
         float pos[3], ax[3], az[3], width, curvature;
         surface(uc, vc, kInset, pos, ax);
@@ -2027,6 +2036,7 @@ static bool readPnm(const std::string& path, int& w, int& h, std::vector<uint8_t
 // user, switches it to another model when the detail setting changes.
 struct DepthOwner {
     std::string assets;
+    std::string htpModel;            // Set before starting the view thread. Pins the model for this process.
     std::atomic<MlxrDepthEngine*> engine{nullptr};
     std::atomic<int> detail{-1};   // the setting the running engine was started for
     std::atomic<unsigned> starts{0};   // engines started so far: tells a new engine from an old one at the same address
@@ -2060,9 +2070,15 @@ struct DepthOwner {
                                           {"zipdepth_512x288_fp16.tflite", "ZipDepth 512x288 CPU", 20}};
         static const Choice kDetail2[] = {{"zipdepth_672x384_fp16.tflite", "ZipDepth 672x384 CPU", 15},
                                           {"zipdepth_512x288_fp16.tflite", "ZipDepth 512x288 CPU", 20}};
-        std::vector<Choice> choices = want == 1 ? std::vector<Choice>(std::begin(kDetail1), std::end(kDetail1))
-                                    : want == 2 ? std::vector<Choice>(std::begin(kDetail2), std::end(kDetail2))
-                                                : std::vector<Choice>(std::begin(kDetail0), std::end(kDetail0));
+        std::vector<Choice> choices;
+        if (!htpModel.empty()) {
+            const bool npu = htpModel.rfind("npu://", 0) == 0 ||
+                (htpModel.size() > 5 && htpModel.compare(htpModel.size() - 5, 5, ".sock") == 0);
+            choices.push_back({htpModel.c_str(), npu ? "ZipDepth Hexagon NPU" : "ZipDepth QNN HTP", 0});
+        }
+        else if (want == 1) choices.assign(std::begin(kDetail1), std::end(kDetail1));
+        else if (want == 2) choices.assign(std::begin(kDetail2), std::end(kDetail2));
+        else choices.assign(std::begin(kDetail0), std::end(kDetail0));
         std::string why;
         fellBack = -1;
         for (const Choice& c : choices) {
@@ -2075,7 +2091,7 @@ struct DepthOwner {
                 why += std::string(c.file) + ": its load hung before; ";
                 continue;
             }
-            const std::string model = assets + "/depth/" + c.file;
+            const std::string model = htpModel.empty() ? assets + "/depth/" + c.file : htpModel;
             MlxrDepthConfig cfg{};
             cfg.modelPath = model.c_str(); cfg.threads = kDepthThreads; cfg.cpuMask = kDepthCpus; cfg.flags = MLXR_DEPTH_FP16; cfg.perSecond = c.perSecond;
             cfg.keepRaw = 1;   // the depth range is ours (RangeNorm)
@@ -2196,6 +2212,7 @@ static void pinLoadedLibraries() {
 static void viewThread(Shared* sh, DepthOwner* owner) {
     placeThread("view", kViewCpus, kViewNice);   // before the GPU's driver threads start: they take it over
     Capture cap;
+    FrametopDesktop desktop;
     Reader reader;
     uint64_t frameSeq = 0;   // the reader's frame last taken
     VrView vrv;
@@ -2230,8 +2247,9 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
         float look[3] = {0, 0, 0};   // its depth's 5th, 50th and 95th percentile (0..1, 1 near)
         bool cut = false;
         unsigned gen = 0;
-        bool ready = false;
-    } doneMap;
+        uint64_t job = 0;
+    };
+    std::deque<DoneMap> doneMaps;
     std::mutex doneM;
     float subBox[4] = {0, 0, 0, 0};
     SubtitleEase subtitleEase;   // the loop's own (subBox as drawn)
@@ -2273,6 +2291,11 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
     int stride = 0;
     Rect grabbedRect, srcRect;
     uint64_t lastHash = 0, shown = 0, grabs = 0;
+    const bool htpPlayback = !owner->htpModel.empty();
+    MatchedFrames pairedFrames;
+    Rect pairedRect;
+    int priorStereo = 0;
+    unsigned pairedCaptured = 0, pairedDropped = 0, pairedDrawn = 0, pairedSubmitted = 0;
     std::vector<float> lastKey;
     int64_t pointerMovedAt = 0;
     int64_t statsAt = mlxr_depth_now_ns();
@@ -2447,7 +2470,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
     // Frames drawn and waiting to be handed over, oldest first: at most two
     // (GpuWarp draws the next into its third buffer), so a 60 fps video's
     // next picture is drawn while the last one waits for its refresh
-    struct Waiting { int buffer; int64_t at, readAt; bool picture; uint64_t render; Rect rect; };
+    struct Waiting { int buffer; int64_t at, readAt; bool picture; uint64_t render; Rect rect; bool matched; };
     std::deque<Waiting> waiting;
     int movePauses = 0;
     // Drawing (see the loop): a picture or depth map not yet drawn, when
@@ -2461,16 +2484,33 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
     static constexpr int64_t kSettleNs = 300000000LL;
     static constexpr int64_t kSettleMaxNs = 1000000000LL;   // shown by then even without a new map
 
+    auto discardPairs = [&] {
+        if (!htpPlayback || pairedFrames.empty()) return;
+        ++mapGen;
+        pairedFrames.clear();
+        pairedRect = {};
+        mapRects.clear();
+        std::lock_guard<std::mutex> l(doneM);
+        doneMaps.clear();
+        frameDirty = depthDirty = false;
+        waiting.clear();
+    };
+
     auto stopView = [&] {
         vrv.hide();
         src = nullptr; havePic = false; picZeroCopy = false;   // the reader's images go with it
+        discardPairs();
         reader.stop();
         // and the window's buffers the GPU imported (1080p: 8 MB each, up
         // to 6), which also keep Xwayland's buffers alive
-        if (gpuUp) gpu.dropWindowBuffers();
+        if (gpuUp) { gpu.dropWindowBuffers(); gpu.clearSnapshots(); }
         cap.close();
+        desktop = {};
+        vrv.desktopPanel = {};
+        vrv.shape.valid = false;
         frameSeq = 0;
         parent = vr::k_ulOverlayHandleInvalid;
+        parentKey.clear();
         if (active) LOG("view stopped");
         active = false;
     };
@@ -2488,6 +2528,10 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
         if (cap.damage) { XDamageDestroy(cap.d, cap.damage); cap.damage = 0; }
         err = reader.start(DisplayString(cap.d), cap.win);
         if (!err.empty()) return err;
+        if (isFrametopDisplay(DisplayString(cap.d))) {
+            if (!desktop.attach(cap.d, cap.win)) return "cannot read Frametop's XRandR desktop";
+            return vrv.init();
+        }
         std::string key;
         bool hung = false;
         for (int i = 0; i < 10 && key.empty() && !hung && !g_stop; ++i) { key = findOverlayKeyByTitle(marker, &hung); if (key.empty()) usleep(150 * 1000); }
@@ -2519,7 +2563,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             steady.reset(); rangeNorm.reset(); stereoFinder.reset(); subtitleFinder.reset(); stereoMode = 0;
             std::lock_guard<std::mutex> l(doneM);
             std::fill(subBox, subBox + 4, 0.0f);
-            if (doneMap.gen != g) doneMap.ready = false;
+            while (!doneMaps.empty() && doneMaps.front().gen != g) doneMaps.pop_front();
         });
     };
 
@@ -2548,6 +2592,8 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                 src = nullptr; havePic = false; picZeroCopy = false; waiting.clear(); lastKey.clear(); grabbedRect = Rect{};
                 missCheckAt = 0; missHash = 0; missed3 = 0;
                 seenRect = Rect{}; seenOnly.clear(); moving = false; showFrom = 0; frameDirty = depthDirty = false; lastFrameAt = 0;
+                priorStereo = 0;
+                pairedCaptured = pairedDropped = pairedDrawn = pairedSubmitted = 0;
                 gpu.setAsync(true);
                 setProblem(""); drawFailed = false;
                 sh->reply("{\"type\":\"view\",\"ok\":true,\"marker\":\"" + jsonEscape(marker) + "\"}");
@@ -2572,7 +2618,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                       "\",\"error\":\"X display lost\"}");
         }
         if (detail != detailSetting) { detailSetting = detail; refusedDetail = -1; }
-        if (active && detail != owner->detail.load() && detail != refusedDetail && owner->engine.load()) {
+        if (active && owner->htpModel.empty() && detail != owner->detail.load() && detail != refusedDetail && owner->engine.load()) {
             // Another depth model: a second or two of model loading, Chrome's
             // flat picture meanwhile. When none of the setting's models
             // starts, the one that ran comes back (start() had stopped it, and
@@ -2602,6 +2648,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
         const int64_t t0 = mlxr_depth_now_ns();
         auto idle = [&](const char* why) {
             vrv.hide();
+            if (htpPlayback) { discardPairs(); havePic = false; }
             // nothing is drawn now: the popup's numbers stayed at their last
             // values while the 3D was paused (review 2026-11-01)
             sh->fps = 0; sh->frameFps = 0;
@@ -2626,6 +2673,35 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             usleep(30 * 1000);
         };
         if (!r.visible) { idle("no visible video"); continue; }
+        if (desktop.attached()) {
+            const FrametopPanel panel = desktop.panelFor(r);
+            if (!panel.number) {
+                havePic = false;
+                idle("video is unfocused or outside a Frametop screen");
+                continue;
+            }
+            if (!(panel == vrv.desktopPanel)) {
+                if (panel.number != vrv.desktopPanel.number) {
+                    parent = vr::k_ulOverlayHandleInvalid;
+                    parentKey = "frametop.screen." + std::to_string(panel.number);
+                    vrv.shape.valid = false;
+                    vrv.placedWidth = 0;
+                    verified = false;
+                }
+                vrv.desktopPanel = panel;
+                vrv.hide();
+                waiting.clear();
+                lastKey.clear();
+            }
+            if (parent == vr::k_ulOverlayHandleInvalid) {
+                if (vrv.o->FindOverlay(parentKey.c_str(), &parent) != vr::VROverlayError_None) {
+                    parent = vr::k_ulOverlayHandleInvalid;
+                    idle("Frametop screen has no desktop overlay");
+                    continue;
+                }
+                LOG("view started on %s", parentKey.c_str());
+            }
+        }
         if (!vrv.o->IsOverlayVisible(parent)) {
             // Hidden, or gone: Chrome's window closed, or SteamVR died without
             // a Quit event and our handles are dead. Checked every 3 s; the
@@ -2634,6 +2710,12 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             if (t0 - parentCheckedAt > 3000000000LL) {
                 parentCheckedAt = t0;
                 if (vrv.o->FindOverlay(parentKey.c_str(), &now) != vr::VROverlayError_None || now != parent) {
+                    if (desktop.attached()) {
+                        parent = vr::k_ulOverlayHandleInvalid;
+                        vrv.shape.valid = false;
+                        idle("Frametop desktop overlay is being recreated");
+                        continue;
+                    }
                     LOG("Chrome's overlay %s is gone: starting the view again", parentKey.c_str());
                     stopView();
                     sh->reply("{\"type\":\"view\",\"ok\":false,\"retry\":true,\"marker\":\"" + jsonEscape(marker) +
@@ -2660,7 +2742,11 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             ++shown;
             // placed where the picture was when drawn: the video may have
             // moved since, and the frame shows the old place (review 2026-10-31)
-            if (vrv.anchor(parent, w.rect) && !moving && w.render >= showFrom) vrv.show();
+            if (vrv.anchor(parent, w.rect) && !moving && w.render >= showFrom) {
+                vrv.show();
+                if (htpPlayback && w.picture && w.matched) ++pairedSubmitted;
+            }
+            else if (desktop.attached()) { vrv.hide(); lastKey.clear(); }
             if (!verified && shown >= 120) { vrv.verify(parent, w.rect); verified = true; }   // once a view, ~2 s in
             const int64_t s1 = mlxr_depth_now_ns();
             parts[kSubmit].add(ms(s0, s1));
@@ -2717,7 +2803,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             if (inputAt != seenMovingAt) { seenMovingAt = inputAt; jumped = true; }
             if (first || jumped) {
                 if (!first && scrollflat) {
-                    if (!moving) { moveW = srcRect.w; moveH = srcRect.h; ++movePauses; vrv.hide(); }
+                    if (!moving) { moveW = srcRect.w; moveH = srcRect.h; ++movePauses; vrv.hide(); discardPairs(); }
                     moving = true;
                     settledReadAt = 0; settledMap = false;
                 }
@@ -2790,7 +2876,8 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             // read after the move settled: this one's depth map brings the 3D back
             settledFrame = settleRead && fr.at >= rectMovedAt + kSettleNs;
             if (newFrame) {
-                frameDirty = true; lastFrameAt = t1; pictureReadAt = t1; ++newPictures;
+                if (!htpPlayback) frameDirty = true;
+                lastFrameAt = t1; pictureReadAt = t1; ++newPictures;
                 if (lastReadAt && t1 - lastReadAt < 1000000000LL) readGaps.push_back((float)ms(lastReadAt, t1));
                 lastReadAt = t1;
             }
@@ -2810,6 +2897,25 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             // starts the steadying average over
             settledReadAt = t1; depthWanted = true;   // (t1: the read's own time)
             if (r.w != moveW || r.h != moveH) helper.post([&] { steady.reset(); });
+        }
+
+        const int captureStereo = stereoMode.load();
+        const bool stereoChanged = htpPlayback && captureStereo != priorStereo;
+        if (stereoChanged) { discardPairs(); priorStereo = captureStereo; }
+        const bool matched = htpPlayback && !captureStereo;
+        if (htpPlayback && !matched && (newFrame || stereoChanged)) frameDirty = true;
+        if (matched && (newFrame || settledFrame || stereoChanged) && (!moving || settledReadAt)) {
+            if (r.x != pairedRect.x || r.y != pairedRect.y || r.w != pairedRect.w || r.h != pairedRect.h)
+                discardPairs();
+            pairedRect = r;
+            const int slot = pairedFrames.freeSlot();
+            if (slot < 0 || (!src && !picZeroCopy) ||
+                !gpu.snapshot(slot, picZeroCopy ? nullptr : src, stride, r.x, r.y, r.w, r.h))
+                ++pairedDropped;
+            else {
+                pairedFrames[slot] = {heldAt, r};
+                ++pairedCaptured;
+            }
         }
 
         bool newDepth = false;
@@ -2852,6 +2958,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                 const int64_t made = res->doneNs;
                 const int w = res->width, h = res->height;
                 const int64_t captured = res->captureNs;
+                const uint64_t job = res->frameId;
                 // Steady starts over at a scene cut the engine confirmed
                 // (DEPTH_RESET_RANGE). Every unconfirmed jump (any large
                 // change between two maps, DEPTH_RESET_TEXEL) started it
@@ -2863,7 +2970,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                 mlxr_depth_release(depth, res);
                 PostSettings post; post.smooth = smooth; post.dilate = kEdgeDilate;
                 const unsigned g = mapGen;
-                helper.post([&, map, raw, resets, made, w, h, captured, cut, post, rect, g, acquired] {
+                helper.post([&, map, raw, resets, made, w, h, captured, cut, post, rect, g, acquired, job] {
                     if (g != mapGen) return;
                     const int64_t h0 = mlxr_depth_now_ns();
                     if (raw) rangeNorm.apply(raw->data(), w * h, resets, made, map->data());
@@ -2878,9 +2985,12 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                         path[kQueue].add(ms(acquired, h0)); path[kSteady].add(ms(h0, h1)); path[kPost].add(ms(h1, h2)); path[kLook].add(ms(h2, mlxr_depth_now_ns()));
                     }
                     std::lock_guard<std::mutex> l(doneM);
+                    if (g != mapGen) return;
+                    if (!htpPlayback) doneMaps.clear();
+                    DoneMap& doneMap = doneMaps.emplace_back();
                     doneMap.rgba.swap(*map);
                     doneMap.w = w; doneMap.h = h; doneMap.captureNs = captured; doneMap.rect = rect;
-                    doneMap.gen = g; doneMap.ready = true; doneMap.acquiredNs = acquired; doneMap.helperNs = mlxr_depth_now_ns();
+                    doneMap.gen = g; doneMap.job = job; doneMap.acquiredNs = acquired; doneMap.helperNs = mlxr_depth_now_ns();
                     std::copy(look, look + 3, doneMap.look); doneMap.cut = cut;
                     reader.nudge();
                 });
@@ -2895,7 +3005,11 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             // each made its own before (review 2026-11-01)
             // a part of the picture at the model's size: from the CPU pixels
             // (XShm), or shrunk on the GPU from Chrome's window (zero-copy)
+            const int modelSlot = matched ? pairedFrames.pending() : -1;
+            const Rect modelRect = modelSlot >= 0 ? pairedFrames[modelSlot].rect : r;
+            const int64_t captureAt = modelSlot >= 0 ? pairedFrames[modelSlot].at : heldAt;
             const Shrink shrinkPic = [&](int x, int y, int w, int h, std::vector<uint8_t>& o) {
+                if (modelSlot >= 0) return gpu.shrinkSnapshot(modelSlot, x, y, w, h, mw, mh, o);
                 if (picZeroCopy) {
                     if (gpu.shrink(srcRect.x + x, srcRect.y + y, w, h, mw, mh, o)) return true;
                     o.clear();
@@ -2907,7 +3021,10 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             // (empty when it could not be made)
             std::shared_ptr<std::vector<uint8_t>> thumb;
             auto modelThumb = [&] {
-                if (!thumb) { thumb = std::make_shared<std::vector<uint8_t>>(); shrinkPic(0, 0, r.w, r.h, *thumb); }
+                if (!thumb) {
+                    thumb = std::make_shared<std::vector<uint8_t>>();
+                    if (!shrinkPic(0, 0, modelRect.w, modelRect.h, *thumb)) thumb->clear();
+                }
                 return thumb;
             };
             // Already 3D? (a few times a second; while it is, the depth model rests)
@@ -2936,7 +3053,13 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             // pictures in turn, the depth shifting each time (headset,
             // 2026-11-01). Waiting for the run to end, the next new picture
             // goes in fresh.
-            if (depth != busyEngine || (busyId && t0 - busyAt >= kBusyMaxNs)) busyId = 0;
+            if (depth != busyEngine || (busyId && t0 - busyAt >= kBusyMaxNs)) {
+                if (pairedFrames.abandon(busyId)) {
+                    ++pairedDropped;
+                    mapRects.erase(busyId);
+                }
+                busyId = 0;
+            }
             // While a video plays, a picture goes in the loop it came in (and
             // the engine's rate gate, made to be asked once a video frame, is
             // asked then): one waiting since an earlier loop went in up to a
@@ -2946,12 +3069,13 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             // goes in whenever it is wanted. A capture's time is that of the
             // read it is current as of.
             const bool freshEnough = newFrame || t0 - lastFrameAt >= kPlayingNs;
+            const bool inferenceWanted = matched ? modelSlot >= 0 : depthWanted && freshEnough;
             // while hidden for a move only the settle read is worth a map
-            if (mw && depthWanted && havePic && freshEnough && !stereoMode && (!moving || settledReadAt) && !busyId && !modelThumb()->empty()
+            if (mw && inferenceWanted && havePic && !captureStereo && (!moving || settledReadAt) && !busyId && !modelThumb()->empty()
                 && mlxr_depth_due(depth, t0)) {
                 depthWanted = false;
                 // another video (another size): its bars are its own
-                if (r.w != barsW || r.h != barsH) { bars.reset(); barsW = r.w; barsH = r.h; }
+                if (modelRect.w != barsW || modelRect.h != barsH) { bars.reset(); barsW = modelRect.w; barsH = modelRect.h; }
                 std::array<float, 4> at;
                 if (subtitles) {
                     auto thumb = modelThumb();
@@ -2966,11 +3090,13 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                     helper.post([&] { subtitleFinder.reset(); std::lock_guard<std::mutex> l(doneM); std::fill(subBox, subBox + 4, 0.0f); });
                 }
                 subtitlesWere = subtitles;
-                if (modelInput(shrinkPic, r.w, r.h, mw, mh, &bars, true, t1, small, at.data(), modelThumb().get())) {
+                if (modelInput(shrinkPic, modelRect.w, modelRect.h, mw, mh, &bars, true,
+                               matched ? captureAt : t1, small, at.data(), modelThumb().get())) {
                     mapRects[++frameId] = at;
                     while (mapRects.size() > 16) mapRects.erase(mapRects.begin());
-                    if (mlxr_depth_submit(depth, small.data(), (size_t)mw * 4, mw, mh, 0, frameId, heldAt) >= 0) {
+                    if (mlxr_depth_submit(depth, small.data(), (size_t)mw * 4, mw, mh, 0, frameId, captureAt) >= 0) {
                         busyId = frameId; busyAt = t0; busyEngine = depth;
+                        if (matched) pairedFrames[modelSlot].job = frameId;
                         if (freeAt) path[kFree].add(ms(freeAt, t0));
                         path[kOld].add(ms(pictureReadAt, t0));
                         freeAt = 0;
@@ -2983,20 +3109,24 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
         float subtitleBox[4];
         {
             std::lock_guard<std::mutex> l(doneM);
-            if (doneMap.ready) {
-                doneMap.ready = false;
-                if (doneMap.gen == mapGen) {
+            if (!doneMaps.empty() && (!matched || !frameDirty)) {
+                DoneMap& doneMap = doneMaps.front();
+                const int slot = matched && doneMap.gen == mapGen ? pairedFrames.accept(doneMap.job, doneMap.captureNs) : -1;
+                if (doneMap.gen == mapGen && (!htpPlayback || slot >= 0)) {
                     depthMap.swap(doneMap.rgba);
                     dw = doneMap.w; dh = doneMap.h; mapRect = doneMap.rect; mapCapturedAt = doneMap.captureNs;
                     path[kHelper].add(ms(doneMap.acquiredNs, doneMap.helperNs)); path[kTaken].add(ms(doneMap.helperNs, mlxr_depth_now_ns()));
                     looks.map(doneMap.look, doneMap.cut);
                     if (moving && settledReadAt && doneMap.captureNs >= settledReadAt) settledMap = true;
                     newDepth = true;
+                    if (matched) frameDirty = true;
                 }
+                if (matched && slot < 0 && pairedFrames.abandon(doneMap.job)) ++pairedDropped;
+                doneMaps.pop_front();
             }
             std::copy(subBox, subBox + 4, subtitleBox);
         }
-        const int stereoNow = stereoMode.load();
+        const int stereoNow = htpPlayback ? captureStereo : stereoMode.load();
         const int64_t tPrep = mlxr_depth_now_ns();
         if (depthMap.empty()) { const uint8_t c = (uint8_t)(conv * 2.55f); depthMap.assign({c, c, c, c}); dw = dh = 1; newDepth = true; }
         if (newDepth) depthDirty = true;
@@ -3008,6 +3138,9 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
             if (!g_dumpDir.empty()) LOG("3D back %.0f ms after the last move", (t1 - rectMovedAt) / 1e6);   // test runs only
         }
 
+        const int snapshot = matched ? pairedFrames.current() : -1;
+        const int64_t drawReadAt = snapshot >= 0 ? pairedFrames[snapshot].at : pictureReadAt;
+        if (snapshot >= 0) r = pairedFrames[snapshot].rect;
         int ow, oh;
         eyeSize(r.w, r.h, ow, oh);
         // The pointer ring: shown over the picture while the pointer moves, for 3 s after
@@ -3103,33 +3236,36 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
         // SteamVR's and Chrome's then; what changed is drawn when it shows
         // Frames reach SteamVR in the order drawn, none drawn over before it is shown
         present();
-        if (wanted && !paced && !moving && !(playing && !frameDirty) && waiting.size() < GpuWarp::kBuffers - 1) {
+        if (wanted && (!matched || snapshot >= 0) && !paced && !moving &&
+            !(playing && !frameDirty) && waiting.size() < GpuWarp::kBuffers - 1) {
             const bool withFrame = frameDirty;
             lastDrawAt = t0;
             // Another output size makes all of GpuWarp's buffers anew, those
             // of frames still waiting too: they would go out empty
             if (ow * 2 != gpu.width() || oh != gpu.height()) waiting.clear();
             const int64_t tDraw = mlxr_depth_now_ns();
-            // a dump of this drawing (test runs): the zero-copy picture is
+            // a dump of this drawing (test runs): the borrowed picture is
             // copied before it is drawn, as Chrome may draw the next frame
             // into the same buffer meanwhile
             const bool dumpNow = !g_dumpDir.empty() && tDraw - dumpedAt > (int64_t)(g_dumpEvery * 1e9) && havePic;
             std::vector<uint8_t> srcCopy;
-            if (dumpNow && picZeroCopy) gpu.shrink(srcRect.x, srcRect.y, r.w, r.h, r.w, r.h, srcCopy);
-            const bool rendered = gpu.render(frameDirty ? src : nullptr, r.w, r.h, stride, depthDirty ? depthMap.data() : nullptr, dw, dh,
+            if (dumpNow && snapshot >= 0) gpu.shrinkSnapshot(snapshot, 0, 0, r.w, r.h, r.w, r.h, srcCopy);
+            else if (dumpNow && picZeroCopy) gpu.shrink(srcRect.x, srcRect.y, r.w, r.h, r.w, r.h, srcCopy);
+            const bool rendered = gpu.render(frameDirty && !matched ? src : nullptr, r.w, r.h, stride, depthDirty ? depthMap.data() : nullptr, dw, dh,
                                              sepDraw, convDraw, ow, oh, cursorU, cursorV,
                                              flat.empty() ? nullptr : flat.data(), (int)flat.size() / 4, sharpen,
                                              holes.empty() ? nullptr : holes.data(), (int)holes.size() / 4,
                                              only.empty() ? nullptr : only.data(), (int)only.size() / 4,
                                              mapRect.data(), mapRect.data(), zoom, stereoNow, StereoFinder::eyeFillFor(stereoNow, r.w, r.h),
-                                             flatW.empty() ? nullptr : flatW.data());
+                                             flatW.empty() ? nullptr : flatW.data(), snapshot);
 
             const int64_t t2 = mlxr_depth_now_ns();
             if (!rendered) { drawFailed = true; setProblem("gpu-failed"); idle("GPU render failed"); continue; }
             parts[kDraw].add(ms(tDraw, t2)); parts[kUpload].add(gpu.uploadMs());
-            waiting.push_back({gpu.current(), withFrame && playing ? pictureSlot(pictureReadAt) : 0, pictureReadAt, withFrame, ++renders, r});
+            waiting.push_back({gpu.current(), withFrame && playing ? pictureSlot(drawReadAt) : 0, drawReadAt, withFrame, ++renders, r, matched});
             lastKey = key;
-            if (withFrame && mapCapturedAt && !stereoNow) { mapBehindSum += ms(mapCapturedAt, pictureReadAt); ++mapBehindN; behind.push_back((float)ms(mapCapturedAt, pictureReadAt)); }
+            if (withFrame && matched) ++pairedDrawn;
+            if (withFrame && mapCapturedAt && !stereoNow) { mapBehindSum += ms(mapCapturedAt, drawReadAt); ++mapBehindN; behind.push_back((float)ms(mapCapturedAt, drawReadAt)); }
             if (withFrame && !stereoNow) looks.frame(drawConv, drawSep, strength / 100.0f);
             frameDirty = depthDirty = false; frameDraws += withFrame;
             ++frames; warpSum += (t2 - tDraw) / 1e6;   // the drawing itself
@@ -3158,9 +3294,12 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                 const std::string json = std::string(info) + "\"flat\":" + list(flat) + ",\"flatW\":" + list(flatW) + ",\"holes\":" + list(holes) + ",\"only\":" + list(only)
                     + ",\"mapRect\":" + list(std::vector<float>(mapRect.begin(), mapRect.end()))
                     + ",\"draw\":" + list({drawSep, drawConv, Comfort::zoom(strength / 100.0f, conv / 100.0f)})
+                    + ",\"captureNs\":" + std::to_string(drawReadAt)
+                    + ",\"depthCaptureNs\":" + std::to_string(mapCapturedAt)
+                    + ",\"matchedJob\":" + std::to_string(snapshot >= 0 ? pairedFrames[snapshot].job : 0)
                     + ",\"stereo\":" + list({(float)stereoNow, StereoFinder::eyeFillFor(stereoNow, r.w, r.h)}) + "}\n";
                 const bool ok = gpu.readback(out) && writePpm(p + "_sbs.ppm", gpu.width(), gpu.height(), out.data(), (size_t)gpu.width() * 4, 0, 1, 2)
-                    && (picZeroCopy ? !srcCopy.empty() && writePpm(p + "_src.ppm", r.w, r.h, srcCopy.data(), (size_t)r.w * 4, 0, 1, 2)
+                    && (picZeroCopy || snapshot >= 0 ? !srcCopy.empty() && writePpm(p + "_src.ppm", r.w, r.h, srcCopy.data(), (size_t)r.w * 4, 0, 1, 2)
                                          : writePpm(p + "_src.ppm", r.w, r.h, src, stride, 2, 1, 0))
                     && writePam(p + "_map.pam", dw, dh, depthMap.data());
                 FILE* f = ok ? std::fopen((p + "_info.json").c_str(), "w") : nullptr;
@@ -3208,6 +3347,11 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                 "depth %.1f/s %.0f ms, age %.0f ms, %d flat while moving",
                 r.w, r.h, ow, oh, (double)sh->fps, (double)sh->frameFps, (double)sh->videoFps, shown / secs, grabs / secs, reader.damageWorks ? "on damage" : "every loop",
                 (double)sh->grabMs, (double)sh->warpMs, (double)sh->mapsPerSecond, (double)sh->modelMs, (double)sh->depthAgeMs, movePauses);
+            if (htpPlayback) {
+                LOG("HTP frame pairing: %u snapshots, %u dropped, %u paired draws, %u paired SteamVR submissions",
+                    pairedCaptured, pairedDropped, pairedDrawn, pairedSubmitted);
+                pairedCaptured = pairedDropped = pairedDrawn = pairedSubmitted = 0;
+            }
             if (frameDraws) {
                 // ms, mean/worst per part (per loop, or per time it ran);
                 // gaps between new pictures shown: median, 95th, worst, and
@@ -3269,7 +3413,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
         // left to the next loop it came 12-15 ms after, the pointer moving
         // at 64 drawings a second on a 90 Hz display (headset, 2026-11-02).
         const int64_t now = mlxr_depth_now_ns();
-        const bool polling = busyId || !waiting.empty() || depthWanted || moving;
+        const bool polling = busyId || !waiting.empty() || (matched ? pairedFrames.pending() >= 0 : depthWanted) || moving;
         int64_t sleepNs = (polling || refreshHz < 20 ? 4000000 : (int64_t)(1e9 / refreshHz)) - (now - t0);
         if (!waiting.empty() && waiting.front().at) sleepNs = std::min(sleepNs, waiting.front().at - now);
         if (wanted && paced) sleepNs = std::min(sleepNs, lastDrawAt + (int64_t)(1e9 / refreshHz) - now);
@@ -3667,6 +3811,7 @@ static int pipelineTest(int argc, char** argv) {
 int main(int argc, char** argv) {
     std::string extensionId = "bmhflpdnkcbkfooeloiabjnpinajmnfl";
     std::string assets;
+    std::string htpModel;
     int port = 47321;
     signal(SIGINT, onSignal); signal(SIGTERM, onSignal); signal(SIGPIPE, SIG_IGN);
     // A nice below 0 for the view loop (placeThread): the session lets a
@@ -3846,9 +3991,31 @@ int main(int argc, char** argv) {
     }
     if (argc >= 5 && !std::strcmp(argv[1], "--pipeline")) return pipelineTest(argc, argv);
     if (argc >= 4 && !std::strcmp(argv[1], "--rerender")) return rerenderTest(argv[2], argv[3]);
-    for (int i = 1; i + 1 < argc; i += 2) {
+    for (int i = 1; i < argc; i += 2) {
+        if (i + 1 == argc) {
+            if (!std::strcmp(argv[i], "--htp-model") || !std::strcmp(argv[i], "--npu-model")) {
+                LOG("%s requires a model or socket path", argv[i]);
+                return 2;
+            }
+            break;
+        }
         if (!std::strcmp(argv[i], "--extension-id")) extensionId = argv[i + 1];
         else if (!std::strcmp(argv[i], "--assets")) assets = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--htp-model")) {
+            htpModel = argv[i + 1];
+            if (htpModel.size() <= 5 || htpModel.compare(htpModel.size() - 5, 5, ".onnx") != 0) {
+                LOG("--htp-model requires a QNN ONNX model path");
+                return 2;
+            }
+        }
+        else if (!std::strcmp(argv[i], "--npu-model")) {
+            htpModel = argv[i + 1];
+            const bool socket = htpModel.size() > 5 && htpModel.compare(htpModel.size() - 5, 5, ".sock") == 0;
+            if (!socket && htpModel.rfind("npu://", 0) != 0) {
+                LOG("--npu-model requires a .sock path or npu:// socket URL");
+                return 2;
+            }
+        }
         else if (!std::strcmp(argv[i], "--port")) port = std::atoi(argv[i + 1]);
         else if (!std::strcmp(argv[i], "--dump") && i + 2 < argc) { g_dumpDir = argv[i + 1]; g_dumpEvery = std::atof(argv[i + 2]); ++i; }
     }
@@ -3867,6 +4034,7 @@ int main(int argc, char** argv) {
 
     DepthOwner depth;
     depth.assets = assets;
+    depth.htpModel = htpModel;
 
     Shared shared;
     std::thread view(viewThread, &shared, &depth);

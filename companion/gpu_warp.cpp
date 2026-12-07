@@ -297,6 +297,10 @@ uniform ivec2 uOutSize;
 out vec4 color;
 void main() {
     ivec2 o = ivec2(gl_FragCoord.xy);
+    if (all(equal(uRect.zw, uOutSize))) {
+        color = vec4(texelFetch(uSrc, uRect.xy + o, 0).rgb, 1.0);
+        return;
+    }
     ivec2 a = o * uRect.zw / uOutSize;
     ivec2 b = min(uRect.zw, max((o + 1) * uRect.zw / uOutSize, a + 1));
     ivec2 by = max(ivec2(1), (b - a + 15) / 16);
@@ -395,6 +399,7 @@ void GpuWarp::shutdown() {
         for (void*& f : fence_) if (f) { glDeleteSync(static_cast<GLsync>(f)); f = nullptr; }
         glDeleteQueries(kBuffers, query_);
         dropWindowBuffers();
+        clearSnapshots();
         if (shrinkTex_) glDeleteTextures(1, &shrinkTex_);
         if (shrinkFbo_) glDeleteFramebuffers(1, &shrinkFbo_);
         glDeleteProgram(shrink_);
@@ -481,10 +486,13 @@ bool GpuWarp::render(const uint8_t* src, int sw, int sh, int stride, const uint8
                      float separation, float convergence, int ow, int oh, float cursorU, float cursorV,
                      const float* flat, int flatCount, float sharpen, const float* holes, int holeCount,
                      const float* only, int onlyCount, const float* mapRect, const float* area, float zoom,
-                     int stereo, float eyeFill, const float* flatWeight) {
+                     int stereo, float eyeFill, const float* flatWeight, int snapshot) {
     // an error left from before (a failed texture size) would fail this
     // drawing too (glGetError at the end)
     for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {}
+    if (snapshot >= 0 && (snapshot >= kSnapshots || !snapshots_[snapshot].tex ||
+        snapshots_[snapshot].w != sw || snapshots_[snapshot].h != sh))
+        return false;
     if (!ensureOutput(ow * 2, oh)) return false;
     // Upsampled depth: half the output per axis, never below the map itself
     // (Moonlight uses a quarter of the video; our rectangles are smaller),
@@ -517,7 +525,7 @@ bool GpuWarp::render(const uint8_t* src, int sw, int sh, int stride, const uint8
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, sw, sh, GL_BGRA, GL_UNSIGNED_BYTE, src);
         }
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    } else if (!srcW_ && !fromWindow_) {
+    } else if (snapshot < 0 && !srcW_ && !fromWindow_) {
         glEndQuery(GL_TIME_ELAPSED);
         queried_[target] = false;
         return false;   // nothing captured yet
@@ -539,9 +547,9 @@ bool GpuWarp::render(const uint8_t* src, int sw, int sh, int stride, const uint8
     glViewport(0, 0, upW_, upH_);
     glUseProgram(upsample_);
     // the picture: uploaded alone, or its rectangle in Chrome's window
-    const unsigned srcTex = fromWindow_ ? winTex_ : srcTex_;
+    const unsigned srcTex = snapshot >= 0 ? snapshots_[snapshot].tex : fromWindow_ ? winTex_ : srcTex_;
     float srcRect[4] = {0, 0, 1, 1};
-    if (fromWindow_) { srcRect[0] = (float)winX_ / winW_; srcRect[1] = (float)winY_ / winH_; srcRect[2] = (float)winRW_ / winW_; srcRect[3] = (float)winRH_ / winH_; }
+    if (snapshot < 0 && fromWindow_) { srcRect[0] = (float)winX_ / winW_; srcRect[1] = (float)winY_ / winH_; srcRect[2] = (float)winRW_ / winW_; srcRect[3] = (float)winRH_ / winH_; }
     glUniform4fv(glGetUniformLocation(upsample_, "uSrcRect"), 1, srcRect);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, srcTex);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, depthTex_);
@@ -642,7 +650,11 @@ bool GpuWarp::useWindowBuffer(int fd, int bw, int bh, uint32_t stride, uint32_t 
 }
 
 bool GpuWarp::shrink(int x, int y, int w, int h, int mw, int mh, std::vector<uint8_t>& rgba) {
-    if (!fromWindow_ || !winTex_ || mw < 1 || mh < 1 || w < 1 || h < 1) return false;
+    return fromWindow_ && readShrink(winTex_, x, y, w, h, mw, mh, rgba);
+}
+
+bool GpuWarp::readShrink(unsigned tex, int x, int y, int w, int h, int mw, int mh, std::vector<uint8_t>& rgba) {
+    if (!tex || mw < 1 || mh < 1 || w < 1 || h < 1) return false;
     for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {}
     if (!shrinkTex_) { glGenTextures(1, &shrinkTex_); glGenFramebuffers(1, &shrinkFbo_); }
     if (mw != shrinkW_ || mh != shrinkH_) {
@@ -652,20 +664,72 @@ bool GpuWarp::shrink(int x, int y, int w, int h, int mw, int mh, std::vector<uin
         if (!attach(shrinkFbo_, shrinkTex_)) return false;
         shrinkW_ = mw; shrinkH_ = mh;
     }
-    glBindVertexArray(vao_);
-    glBindFramebuffer(GL_FRAMEBUFFER, shrinkFbo_);
-    glViewport(0, 0, mw, mh);
-    glUseProgram(shrink_);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, winTex_);
-    glUniform1i(glGetUniformLocation(shrink_, "uSrc"), 0);
-    glUniform4i(glGetUniformLocation(shrink_, "uRect"), x, y, w, h);
-    glUniform2i(glGetUniformLocation(shrink_, "uOutSize"), mw, mh);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (!drawShrink(tex, shrinkFbo_, x, y, w, h, mw, mh)) return false;
     rgba.resize((size_t)mw * mh * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, shrinkFbo_);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, mw, mh, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return glGetError() == GL_NO_ERROR;
+}
+
+bool GpuWarp::drawShrink(unsigned tex, unsigned fbo, int x, int y, int w, int h, int mw, int mh) {
+    glBindVertexArray(vao_);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glViewport(0, 0, mw, mh);
+    glUseProgram(shrink_);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tex);
+    glUniform1i(glGetUniformLocation(shrink_, "uSrc"), 0);
+    glUniform4i(glGetUniformLocation(shrink_, "uRect"), x, y, w, h);
+    glUniform2i(glGetUniformLocation(shrink_, "uOutSize"), mw, mh);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return glGetError() == GL_NO_ERROR;
+}
+
+bool GpuWarp::snapshot(int slot, const uint8_t* src, int stride, int x, int y, int w, int h) {
+    if (slot < 0 || slot >= kSnapshots || w < 1 || h < 1 ||
+        (src ? stride < int64_t(w) * 4 || stride % 4 :
+         !fromWindow_ || !winTex_ || x < 0 || y < 0 || int64_t(x) + w > winW_ || int64_t(y) + h > winH_))
+        return false;
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {}
+    auto& image = snapshots_[slot];
+    if (!image.tex) glGenTextures(1, &image.tex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, image.tex);
+    if (src) glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
+    if (image.w != w || image.h != h) {
+        linearClamp();
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, src);
+    } else if (src) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, src);
+    }
+    if (src) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    image.w = image.h = 0;
+    if (glGetError() != GL_NO_ERROR) return false;
+    if (!src) {
+        if (!snapshotFbo_) glGenFramebuffers(1, &snapshotFbo_);
+        if (!attach(snapshotFbo_, image.tex)) { glBindFramebuffer(GL_FRAMEBUFFER, 0); return false; }
+        if (!drawShrink(winTex_, snapshotFbo_, x, y, w, h, w, h)) return false;
+    }
+    image.w = w; image.h = h;
+    return true;
+}
+
+bool GpuWarp::shrinkSnapshot(int slot, int x, int y, int w, int h, int mw, int mh, std::vector<uint8_t>& rgba) {
+    if (slot < 0 || slot >= kSnapshots) return false;
+    const auto& image = snapshots_[slot];
+    return x >= 0 && y >= 0 && int64_t(x) + w <= image.w && int64_t(y) + h <= image.h &&
+           readShrink(image.tex, x, y, w, h, mw, mh, rgba);
+}
+
+void GpuWarp::clearSnapshots() {
+    for (auto& image : snapshots_) {
+        if (image.tex) glDeleteTextures(1, &image.tex);
+        image = {};
+    }
+    if (snapshotFbo_) glDeleteFramebuffers(1, &snapshotFbo_);
+    snapshotFbo_ = 0;
 }
 
 bool GpuWarp::readback(std::vector<uint8_t>& rgba) {

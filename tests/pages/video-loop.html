@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <!-- SPDX-FileCopyrightText: 2026 FrameDepth contributors -->
-<!-- A muted video playing in a loop, for the live tests: ?src=FILE&w=PERCENT_OF_WINDOW_WIDTH (default 80); &full=1 fills the window -->
+<!-- A muted video playing in a loop for the live tests: ?src=FILE&w=PERCENT_OF_WINDOW_WIDTH (default 80); &full=1 fills the window. Add &fps=24 to play a constant-cadence fixture once and record source frame IDs. -->
 <meta charset="utf-8">
 <title>FrameDepth video test</title>
 <style>
@@ -15,6 +15,11 @@
 <script>
   const q = new URLSearchParams(location.search);
   const v = document.getElementById('v');
+  const rateParts = (q.get('fps') || '').split('/').map(Number);
+  const rate = rateParts[0] / (rateParts[1] ?? 1);
+  const recordIds = Number.isFinite(rate) && rate > 0;
+  const frameIds = [];
+  if (recordIds) v.loop = false;
   v.style.width = Number(q.get('w') || 80) + 'vw';
   v.src = q.get('src') || '';
   if (q.get('full') === '1') v.className = 'full';
@@ -24,8 +29,23 @@
   // the gaps between them, for telling Chrome's unevenness from ours
   // (window.fdPresented, read by drive_chrome.py at the end)
   const gaps = []; let last = 0;
-  const onFrame = (now, m) => { if (last) gaps.push(m.presentationTime - last); last = m.presentationTime; v.requestVideoFrameCallback(onFrame); };
+  const onFrame = (now, m) => {
+    if (last) gaps.push(m.presentationTime - last);
+    last = m.presentationTime;
+    if (recordIds) {
+      frameIds.push({
+        frameId: Math.round(m.mediaTime * rate),
+        presentedFrames: m.presentedFrames,
+        expectedDisplayTime: m.expectedDisplayTime,
+      });
+    }
+    v.requestVideoFrameCallback(onFrame);
+  };
   v.requestVideoFrameCallback(onFrame);
+  window.fdFrameIds = () => ({
+    width: v.videoWidth, height: v.videoHeight, ended: v.ended,
+    dropped: v.getVideoPlaybackQuality().droppedVideoFrames, frames: frameIds,
+  });
   window.fdPresented = () => {
     const g = gaps.slice(60).sort((a, b) => a - b), at = (q) => g.length ? +g[Math.min(g.length - 1, Math.floor(q * g.length))].toFixed(1) : 0;
     const frame = g.length ? at(0.5) : 0;

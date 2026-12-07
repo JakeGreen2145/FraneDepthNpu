@@ -1,0 +1,22 @@
+[Unit]
+Description=FrameDepth Hexagon v75 NPU depth service (framedepth-npud)
+After=dsp_service.service
+Conflicts=ft-npud.service
+
+[Service]
+Type=simple
+ExecStart=/home/.steamos/offload/var/lib/ft-npud/python/bin/python3 -I -B \
+    /home/steamos/FraneDepthNpu/npu-runtime/framedepth_npud.py \
+    --model /home/steamos/FraneDepthNpu/npu-runtime/zipdepth_512x288.zdi8 \
+    --image /home/steamos/FraneDepthNpu/npu-runtime/zipdepth_i8_link.bin \
+    --loader /home/steamos/FraneDepthNpu/npu-runtime/teacher_link_loader.fjob \
+    --framenpu /home/steamos/FraneDepthNpu/build-deps/framenpu \
+    --serve --sock /run/framedepth-npud/depth.sock --uid 1000 --cpus 7
+CPUAffinity=7
+RuntimeDirectory=framedepth-npud
+RuntimeDirectoryMode=0755
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

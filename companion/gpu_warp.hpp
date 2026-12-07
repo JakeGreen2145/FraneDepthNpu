@@ -33,7 +33,7 @@ public:
                 const float* flat = nullptr, int flatCount = 0, float sharpen = 0,
                 const float* holes = nullptr, int holeCount = 0, const float* only = nullptr, int onlyCount = 0,
                 const float* mapRect = nullptr, const float* area = nullptr, float zoom = 0,
-                int stereo = 0, float eyeFill = 1, const float* flatWeight = nullptr);
+                int stereo = 0, float eyeFill = 1, const float* flatWeight = nullptr, int snapshot = -1);
     // flat: flatCount rectangles (x0, y0, x1, y1 in picture coordinates, top
     // first) kept on the screen plane: player controls and captions;
     // flatWeight: how flat each is (0..1, easing in and out; null: all 1).
@@ -78,6 +78,12 @@ public:
     // The zero-copy source's x, y, w, h shrunk to mw x mh, as RGBA rows top
     // first, each texel the mean of what it covers (as toModelSize)
     bool shrink(int x, int y, int w, int h, int mw, int mh, std::vector<uint8_t>& rgba);
+    // Hold a browser capture independently of the X11 buffers Chrome can reuse.
+    // A null CPU source copies the named region of the imported window texture.
+    static constexpr int kSnapshots = 4;
+    bool snapshot(int slot, const uint8_t* src, int stride, int x, int y, int w, int h);
+    bool shrinkSnapshot(int slot, int x, int y, int w, int h, int mw, int mh, std::vector<uint8_t>& rgba);
+    void clearSnapshots();
     // CPU time the last render() spent handing the picture and map to the GL (ms)
     double uploadMs() const { return uploadMs_; }
     // GPU time of the drawings finished since the last call (ms, summed, and
@@ -89,6 +95,8 @@ public:
 private:
     bool ensureOutput(int w, int h);
     bool ensureUpsample(int w, int h);
+    bool drawShrink(unsigned tex, unsigned fbo, int x, int y, int w, int h, int mw, int mh);
+    bool readShrink(unsigned tex, int x, int y, int w, int h, int mw, int mh, std::vector<uint8_t>& rgba);
     int nextTarget();
     void finish(int target);
     bool async_ = false;
@@ -110,6 +118,9 @@ private:
     unsigned winTex_ = 0, shrink_ = 0, shrinkTex_ = 0, shrinkFbo_ = 0;
     int winW_ = 0, winH_ = 0, winX_ = 0, winY_ = 0, winRW_ = 0, winRH_ = 0, shrinkW_ = 0, shrinkH_ = 0;
     bool fromWindow_ = false;
+    struct Snapshot { unsigned tex = 0; int w = 0, h = 0; };
+    Snapshot snapshots_[kSnapshots];
+    unsigned snapshotFbo_ = 0;
 
     int srcW_ = 0, srcH_ = 0, depthW_ = 0, depthH_ = 0, upW_ = 0, upH_ = 0, outW_ = 0, outH_ = 0;
 };

@@ -2,11 +2,12 @@
 // SPDX-FileCopyrightText: 2026 FrameDepth contributors
 // The depth model behind Moonlight XR's litert_backend.h interface, so its
 // depth engine (thread, averaging, scene cuts, normalisation) runs unchanged
-// on either of two backends:
+// on the selected backend:
 //   *.param  ncnn on the GPU through Vulkan (Turnip). ZipDepth 512x288 takes
 //            about 16 ms there against 29 ms for LiteRT on three big CPU
 //            cores, and leaves the CPU to Chrome and SteamVR (measured on a
 //            Steam Frame, 2026-10-25).
+//   *.onnx   QNN on a Hexagon HTP device, in builds with ONNX Runtime.
 //   anything else  LiteRT + XNNPACK on the CPU, upstream's litert_backend.c,
 //            compiled with its model functions renamed fd_litert_* (see
 //            CMakeLists.txt) and called from here.
@@ -23,6 +24,11 @@
 // headset in use (768x448): whole 40.6 ms, 2 chunks 38.9, 4 chunks 48.5,
 // 8 chunks 51.5; 6 keeps each submission near 7 ms for ~15% more time.
 #include "litert_backend.h"
+#include "npu_depth.hpp"
+#include <memory>
+#ifdef FD_QNN_HTP
+#include "htp_depth.hpp"
+#endif
 
 #include <gpu.h>
 #include <net.h>
@@ -54,6 +60,12 @@ const float* fd_litert_output(const MlxrLitertModel* m);
 
 struct MlxrDepthModel {
     MlxrLitertModel* lite = nullptr;
+    std::unique_ptr<NpuDepth> npu;
+    bool reportedNpuFailure = false;
+#ifdef FD_QNN_HTP
+    std::unique_ptr<HtpDepth> htp;
+    bool reportedHtpFailure = false;
+#endif
     ncnn::Net net;
     int w = 0, h = 0;
     float loadMs = 0;
@@ -95,6 +107,38 @@ static bool endsWith(const std::string& s, const char* tail) {
 extern "C" MlxrDepthModel* mlxr_depth_model_load(const char* path, const MlxrDepthModelOptions* opt,
                                                  char* err, size_t errLen) {
     const std::string p = path ? path : "";
+    if (endsWith(p, ".sock") || p.rfind("npu://", 0) == 0) {
+        try {
+            const auto start = std::chrono::steady_clock::now();
+            auto m = std::make_unique<MlxrDepthModel>();
+            m->npu = std::make_unique<NpuDepth>(path);
+            m->w = m->npu->width();
+            m->h = m->npu->height();
+            m->loadMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+            return m.release();
+        } catch (const std::exception& error) {
+            fail(err, errLen, error.what());
+        }
+        return nullptr;
+    }
+    if (endsWith(p, ".onnx")) {
+#ifdef FD_QNN_HTP
+        try {
+            const auto start = std::chrono::steady_clock::now();
+            auto m = std::make_unique<MlxrDepthModel>();
+            m->htp = std::make_unique<HtpDepth>(path);
+            m->w = m->htp->width();
+            m->h = m->htp->height();
+            m->loadMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+            return m.release();
+        } catch (const std::exception& error) {
+            fail(err, errLen, error.what());
+        }
+#else
+        fail(err, errLen, "QNN HTP support requires building with FD_ORT_DIR");
+#endif
+        return nullptr;
+    }
     if (!endsWith(p, ".ncnn.param")) {
         MlxrLitertModel* lite = fd_litert_load(path, opt, err, errLen);
         if (!lite) return nullptr;
@@ -139,18 +183,62 @@ extern "C" void mlxr_depth_model_free(MlxrDepthModel* m) {
 
 extern "C" int mlxr_depth_model_width(const MlxrDepthModel* m) { return m->lite ? fd_litert_width(m->lite) : m->w; }
 extern "C" int mlxr_depth_model_height(const MlxrDepthModel* m) { return m->lite ? fd_litert_height(m->lite) : m->h; }
-// The GPU model reports 0 CPU threads
+// Accelerator models report 0 CPU threads.
 extern "C" int mlxr_depth_model_threads(const MlxrDepthModel* m) { return m->lite ? fd_litert_threads(m->lite) : 0; }
-extern "C" unsigned mlxr_depth_model_flags(const MlxrDepthModel* m) { return m->lite ? fd_litert_flags(m->lite) : MLXR_DEPTH_FP16; }
+extern "C" unsigned mlxr_depth_model_flags(const MlxrDepthModel* m) {
+    if (m->npu) return MLXR_DEPTH_FP16;
+#ifdef FD_QNN_HTP
+    if (m->htp) return 0;
+#endif
+    return m->lite ? fd_litert_flags(m->lite) : MLXR_DEPTH_FP16;
+}
 extern "C" float mlxr_depth_model_load_ms(const MlxrDepthModel* m) { return m->lite ? fd_litert_load_ms(m->lite) : m->loadMs; }
-extern "C" float* mlxr_depth_model_input(MlxrDepthModel* m) { return m->lite ? fd_litert_input(m->lite) : m->in.data(); }
+extern "C" float* mlxr_depth_model_input(MlxrDepthModel* m) {
+    if (m->npu) return m->npu->input();
+#ifdef FD_QNN_HTP
+    if (m->htp) return m->htp->input();
+#endif
+    return m->lite ? fd_litert_input(m->lite) : m->in.data();
+}
 extern "C" const float* mlxr_depth_model_output(const MlxrDepthModel* m) {
+    if (m->npu) return m->npu->output();
+#ifdef FD_QNN_HTP
+    if (m->htp) return m->htp->output();
+#endif
     return m->lite ? fd_litert_output(m->lite) : m->out.data();
 }
 
 extern "C" int mlxr_depth_model_run(MlxrDepthModel* m, float* ms) {
     if (m->lite) return fd_litert_run(m->lite, ms);
     const auto t0 = std::chrono::steady_clock::now();
+    if (m->npu) {
+        try {
+            m->npu->run();
+            m->reportedNpuFailure = false;
+        } catch (const std::exception& error) {
+            if (!m->reportedNpuFailure)
+                std::fprintf(stderr, "framedepth-companion: FrameNPU inference failed: %s\n", error.what());
+            m->reportedNpuFailure = true;
+            return -1;
+        }
+        if (ms) *ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return 0;
+    }
+#ifdef FD_QNN_HTP
+    if (m->htp) {
+        try {
+            m->htp->run();
+            m->reportedHtpFailure = false;
+        } catch (const std::exception& error) {
+            if (!m->reportedHtpFailure)
+                std::fprintf(stderr, "framedepth-companion: QNN HTP inference failed: %s\n", error.what());
+            m->reportedHtpFailure = true;
+            return -1;
+        }
+        if (ms) *ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return 0;
+    }
+#endif
     const int w = m->w, h = m->h;
     ncnn::Mat in(w, h, 3);
     for (int c = 0; c < 3; ++c) {

@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 FrameDepth contributors
 """Self-test for framedepth-companion without Chrome (SSH is enough).
 
-  python3 -I tests/companion_client.py [EXTENSION_ID] [PORT]
+  python3 -I tests/companion_client.py [EXTENSION_ID] [PORT] [EXPECTED_DEPTH_ERROR]
 
 Checks that another Origin is refused, connects as the extension, asks for a
 view with a marker no window has and expects the refusal to name that marker
@@ -12,6 +12,9 @@ connection is told the companion is busy while the first is served. The
 companion serves one client: on the usual port the extension's own
 connection would hold it, so test a second instance instead:
     framedepth-companion --port 47399 &  python3 -I tests/companion_client.py '' 47399
+
+With EXPECTED_DEPTH_ERROR, ask for each detail level and require an error
+reply containing that text. A ready reply means an unintended model loaded.
 """
 import base64
 import json
@@ -23,6 +26,7 @@ import time
 
 EXT = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else 'bmhflpdnkcbkfooeloiabjnpinajmnfl'
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 47321
+DEPTH_ERROR = sys.argv[3] if len(sys.argv) > 3 else ''
 
 
 def connect(origin):
@@ -85,6 +89,16 @@ def main():
     s, status = connect('chrome-extension://' + EXT)
     print('extension origin:', status)
     ok &= '101' in status
+    if DEPTH_ERROR:
+        s.settimeout(30)
+        for detail in (0, 1, 2):
+            send(s, {'type': 'hello', 'detail': detail})
+            result = recv(s)
+            print(f'hello detail {detail} ->', result)
+            ok &= result.get('type') == 'error' and DEPTH_ERROR in result.get('error', '')
+        s.close()
+        print('PASS' if ok else 'FAIL')
+        sys.exit(0 if ok else 1)
     send(s, {'type': 'hello'})
     m = expect(s, 'ready', 40)
     print('hello ->', m)

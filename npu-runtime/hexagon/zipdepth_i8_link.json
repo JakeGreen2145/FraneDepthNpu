@@ -1,0 +1,7 @@
+{
+  "format": "zipdepth-hexagon-v75-link-v1",
+  "engine": "native-int8-hmx-w8a8-with-fp16-head",
+  "bytes": 19596,
+  "max_bytes": 20352,
+  "sha256": "379aff86da841e96561eb4840687fe552c782b11249a20eafb301b0113527f6e"
+}

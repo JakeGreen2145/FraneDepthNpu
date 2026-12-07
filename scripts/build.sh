@@ -24,7 +24,7 @@ if [[ ! -f $MLXR_LITERT_ROOT/dist/lib/libmlxr_litert.a ]]; then
   bash build-deps/moonlight-xr/depth/tools/build-litert.sh
 fi
 
-if [[ ! -f build-deps/ncnn/dist/lib/libncnn.a ]]; then
+if [[ ! -f build-deps/ncnn/dist/lib/libncnn.a && ! -f build-deps/ncnn/dist/lib64/libncnn.a ]]; then
   cmake -S build-deps/ncnn -B build-deps/ncnn/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DNCNN_VULKAN=ON -DNCNN_SHARED_LIB=OFF \
     -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF \

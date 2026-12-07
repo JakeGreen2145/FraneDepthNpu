@@ -1,4 +1,7 @@
-# FrameDepth
+# FraneDepthNpu
+
+A fork of [FrameDepth](https://github.com/guix8/framedepth) with an optional
+native Hexagon v75 NPU backend, matched-frame capture, and Frametop support.
 
 Real-time 3D for the video and pictures you watch in Chrome on the **Steam
 Frame** headset.
@@ -65,6 +68,24 @@ Details: [docs/how-it-works.md](docs/how-it-works.md).
   and High on the CPU, Highest on the GPU for pictures)
 - English, Korean and Japanese
 
+## Optional Hexagon NPU depth
+
+`npu-runtime/` contains a full 512×288 ZipDepth INT8 HMX + FP16-head engine
+for the Steam Frame's Hexagon v75 CDSP, plus the companion's zero-copy IPC
+client. It keeps depth inference off the Adreno GPU; stereo rendering still
+uses the GPU. See [npu-runtime/README.md](npu-runtime/README.md) for hardware
+compatibility, measured results, setup and restoration behavior.
+
+```bash
+bash scripts/fetch-npu-deps.sh
+sudo bash npu-runtime/run_on_frame.sh serve 512x288
+build/framedepth-companion --npu-model /run/framedepth-npud/depth.sock
+```
+
+The ordinary CPU, Vulkan and optional QNN backends remain available. NPU mode
+is experimental, requires root for HMX setup, and supports only the documented
+firmware profile.
+
 ## Requirements
 
 - Steam Frame running SteamOS with SteamVR
@@ -77,7 +98,7 @@ keeps its root file system read-only).
 ## Install a release (on the headset)
 
 Download `framedepth-VERSION-steamos-arm64.tar.gz` and its `.sha256` from
-[Releases](https://github.com/guix8/framedepth/releases) to the headset's
+[Releases](https://github.com/JakeGreen2145/FraneDepthNpu/releases) to the headset's
 Downloads folder, then in a terminal there:
 
 ```bash
@@ -91,12 +112,12 @@ Nothing to build. Go on to [Load the extension](#load-the-extension).
 ## Build from source (on the headset)
 
 Building needs git, curl, cmake, ninja, clang, pkg-config, the X11 (`x11`,
-`xext`, `xdamage`), EGL/OpenGL and Vulkan development files on the headset
+`xext`, `xdamage`, `xrandr`), EGL/OpenGL and Vulkan development files on the headset
 (aarch64), a network connection (the LiteRT build fetches its dependencies)
 and about 0.5 GB of disk.
 
 ```bash
-git clone https://github.com/guix8/framedepth.git && cd framedepth
+git clone https://github.com/JakeGreen2145/FraneDepthNpu.git && cd FraneDepthNpu
 bash scripts/fetch-deps.sh     # pinned sources into build-deps/
 bash scripts/build.sh          # LiteRT and ncnn once (long), then the companion
 bash packaging/install.sh      # ~/.local/share/framedepth, user service, extension files

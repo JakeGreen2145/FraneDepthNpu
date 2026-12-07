@@ -17,3 +17,24 @@ SPDX-License-Identifier = "GPL-3.0-only"
 path = ["docs/images/depth-example.jpg", "docs/images/stereo-wiggle.gif"]
 SPDX-FileCopyrightText = "2012 Blender Foundation (Tears of Steel, mango.blender.org)"
 SPDX-License-Identifier = "CC-BY-3.0"
+
+[[annotations]]
+path = ["npu-runtime/**"]
+SPDX-FileCopyrightText = "2026 FrameDepth contributors"
+SPDX-License-Identifier = "GPL-3.0-only"
+
+# More specific binary/test-data licenses override the npu-runtime default.
+[[annotations]]
+path = ["npu-runtime/zipdepth_512x288.zdi8"]
+SPDX-FileCopyrightText = "2026 Fabio Tosi"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["npu-runtime/teacher_link_loader.fjob"]
+SPDX-FileCopyrightText = "2026 FrameNPU contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["npu-runtime/ref_rgb_512x288.npy", "npu-runtime/ref_onnx_512x288.npy"]
+SPDX-FileCopyrightText = "2010 Blender Foundation (Sintel, durian.blender.org)"
+SPDX-License-Identifier = "CC-BY-3.0"

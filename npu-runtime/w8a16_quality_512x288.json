@@ -1,0 +1,11 @@
+{
+  "model": "zipdepth_512x288_w8a16.onnx",
+  "frames": 112,
+  "adjacent_frame_pairs": 105,
+  "median_correlation": 0.9987008646293473,
+  "min_correlation": 0.970036934953792,
+  "median_normalized_pixel_mae": 0.017968316562473774,
+  "p95_normalized_pixel_mae": 0.03425474818795919,
+  "median_normalized_horizontal_gradient_mae": 0.0004813023697352037,
+  "median_normalized_temporal_error_change": 0.010526214726269245
+}

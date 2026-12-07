@@ -14,6 +14,8 @@ pinned versions below and built on the headset.
 | [ncnn](https://github.com/Tencent/ncnn) `20260526` with glslang | GPU (Vulkan) inference; linked statically | fetched | BSD-3-Clause (glslang: BSD-3-Clause and others, see its repository) |
 | [TensorFlow Lite / LiteRT](https://github.com/tensorflow/tensorflow) 2.21.0 with XNNPACK, abseil, ruy, Eigen and others it fetches | CPU inference (C API); linked statically | fetched | Apache-2.0 (dependencies: BSD, Apache-2.0, MIT, MPL-2.0 for Eigen; full list in Moonlight XR's `assets/depth/third_party_LICENSES.txt`) |
 | [OpenVR](https://github.com/ValveSoftware/openvr) 2.12.14 header | SteamVR overlay API; the client library is SteamVR's own (`/opt/steamvr/bin/linuxarm64/libopenvr_api.so`) | fetched (header only) | BSD-3-Clause |
+| [ONNX Runtime](https://onnxruntime.ai/) and [QNN plugin](https://github.com/onnxruntime/onnxruntime-qnn) | Optional QNN HTP inference for a locally supplied ONNX model | ORT SDK provided at build time and QNN plugin provided at runtime | MIT for ONNX Runtime sources and QNN plugin sources. The Qualcomm runtime libraries are separately licensed. |
+| [FrameNPU / framenpu-cdsp](https://github.com/NatTheDyke/framenpu-cdsp) `bf54e6f` | Optional direct CDSP/HMX execution for the ZipDepth NPU daemon | full source checkout fetched at the pinned revision by `scripts/fetch-npu-deps.sh`; one generated 4 KiB loader is included | MIT; see its `LICENSE` and `THIRD_PARTY_NOTICES.md` |
 | pnnx (part of ncnn) | converting ZipDepth to ncnn, offline only | not part of the build | BSD-3-Clause |
 | GCC runtime (libstdc++, libgcc) | linked statically into the companion | the build's toolchain | GPL-3.0 with the GCC Runtime Library Exception |
 
