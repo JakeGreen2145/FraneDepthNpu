@@ -57,7 +57,7 @@ cat > "$out/README.txt" <<EOF
 Third-party sources and runtime inputs of FrameDepth $version (a Steam Frame
 build), as pinned by scripts/fetch-deps.sh and scripts/fetch-npu-deps.sh of the
 FrameDepth repository at tag v$version
-(https://github.com/JakeGreen2145/FraneDepthNpu):
+(https://github.com/JakeGreen2145/FrameDepthNpu):
 
   moonlight-xr/   Moonlight XR for Frame at $(git -C build-deps/moonlight-xr rev-parse HEAD) (GPL-3.0)
   ncnn/           ncnn at $(git -C build-deps/ncnn rev-parse HEAD), glslang at

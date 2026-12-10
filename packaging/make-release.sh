@@ -40,7 +40,7 @@ Remove: bash ~/.local/share/framedepth/uninstall.sh
 
 License: GPL-3.0-only (app/licenses/LICENSE). Third-party components and
 their licenses: app/licenses/. Source: tag v$version of
-https://github.com/JakeGreen2145/FraneDepthNpu, and the third-party sources this build
+https://github.com/JakeGreen2145/FrameDepthNpu, and the third-party sources this build
 uses in framedepth-$version-deps-src.tar.gz on the same release page.
 EOF
 # fixed owner and order, so the archive depends only on the files

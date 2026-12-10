@@ -1,4 +1,4 @@
-# FraneDepthNpu
+# FrameDepthNpu
 
 A fork of [FrameDepth](https://github.com/guix8/framedepth) with an optional
 native Hexagon v75 NPU backend, matched-frame capture, and Frametop support.
@@ -121,7 +121,7 @@ daemon setup below; CPU-only use does not.
 ## Install a release (on the headset)
 
 Download `framedepth-VERSION-steamos-arm64.tar.gz` and its `.sha256` from
-[Releases](https://github.com/JakeGreen2145/FraneDepthNpu/releases) to the headset's
+[Releases](https://github.com/JakeGreen2145/FrameDepthNpu/releases) to the headset's
 Downloads folder, then in a terminal there:
 
 ```bash
@@ -143,7 +143,7 @@ Building needs git, curl, cmake, ninja, clang, pkg-config, the X11 (`x11`,
 and about 0.5 GB of disk.
 
 ```bash
-git clone https://github.com/JakeGreen2145/FraneDepthNpu.git && cd FraneDepthNpu
+git clone https://github.com/JakeGreen2145/FrameDepthNpu.git && cd FrameDepthNpu
 bash scripts/fetch-deps.sh     # pinned sources into build-deps/
 bash scripts/fetch-npu-deps.sh # pinned FrameNPU source for the default backend
 bash scripts/build.sh          # LiteRT and ncnn once (long), then the companion

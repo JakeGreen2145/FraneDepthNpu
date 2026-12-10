@@ -1,4 +1,4 @@
-# FraneDepthNpu Hexagon runtime
+# FrameDepthNpu Hexagon runtime
 
 This directory contains the ZipDepth-specific part of the native Steam Frame
 NPU backend: model export and planning, Hexagon v75 kernels, the host daemon,
@@ -160,7 +160,7 @@ runtime is not permitted to use.
 
 ## What belongs where
 
-Keep in **FraneDepthNpu**:
+Keep in **FrameDepthNpu**:
 
 - `companion/npu_depth.*`: the small C++ IPC client.
 - `framedepth_npud.py`: model-independent IPC serving plus the ZipDepth session
