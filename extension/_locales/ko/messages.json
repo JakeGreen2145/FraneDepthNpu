@@ -38,6 +38,18 @@
   "sharpen": {
     "message": "선명하게"
   },
+  "backend": {
+    "message": "처리 장치"
+  },
+  "backendNpu": {
+    "message": "NPU (권장)"
+  },
+  "backendCpu": {
+    "message": "CPU"
+  },
+  "backendHelp": {
+    "message": "NPU는 헤드셋의 AI 가속기를 사용합니다. 깊이 정밀도는 CPU 처리에 적용됩니다."
+  },
   "detail": {
     "message": "깊이 정밀도"
   },

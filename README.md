@@ -64,27 +64,49 @@ Details: [docs/how-it-works.md](docs/how-it-works.md).
   subtitles in the video are kept flat (can be turned off)
 - Scene types (Film & live action, Animation, Game video, Photo) set several
   settings at once; save your own values for each, or bring back the defaults
-- Popup settings: strength, pop-out, soft edges, sharpen, depth detail (Normal
-  and High on the CPU, Highest on the GPU for pictures)
+- Popup settings: NPU (default) or CPU processing, strength, pop-out, soft
+  edges, sharpen, depth detail (Normal and High on the CPU, Highest on the GPU
+  for pictures)
 - English, Korean and Japanese
 
-## Optional Hexagon NPU depth
+## Hexagon NPU depth
 
 `npu-runtime/` contains a full 512×288 ZipDepth INT8 HMX + FP16-head engine
 for the Steam Frame's Hexagon v75 CDSP, plus the companion's zero-copy IPC
 client. It keeps depth inference off the Adreno GPU; stereo rendering still
-uses the GPU. See [npu-runtime/README.md](npu-runtime/README.md) for hardware
-compatibility, measured results, setup and restoration behavior.
+uses the GPU. **Processing → NPU** is the default in the 3D Video app; CPU is
+available as a compatibility option. See [npu-runtime/README.md](npu-runtime/README.md)
+for hardware compatibility, measured results, setup and restoration behavior.
+
+After installing the app, enable the NPU daemon once on a supported headset:
 
 ```bash
-bash scripts/fetch-npu-deps.sh
-sudo bash npu-runtime/run_on_frame.sh serve 512x288
-build/framedepth-companion --npu-model /run/framedepth-npud/depth.sock
+sudo bash ~/.local/share/framedepth/npu-runtime/install_on_frame.sh
 ```
 
-The ordinary CPU, Vulkan and optional QNN backends remain available. NPU mode
-is experimental, requires root for HMX setup, and supports only the documented
-firmware profile.
+Release archives include the daemon, standalone CPython 3.12.16, NumPy 2.5.5,
+the pinned FrameNPU source and every model/image/loader file the daemon loads.
+They need **no Frametop NPU installation, QNN, pip, system Python packages or
+runtime downloads**. Only the documented stock SteamOS/CDSP firmware and the
+app's existing SteamVR/Chromium requirements remain. A source checkout fetches
+these pinned third-party dependencies once before building a release.
+
+The installer enables the daemon at boot and verifies its live self-test and
+socket. NPU mode is experimental, requires this one-time root setup for HMX
+power control, and supports only the documented firmware profile. The NPU
+service and NPU hand tracking (`ft-npud.service`) cannot own the hardware at
+the same time; the installer stops the NPU hand-tracking service. Frametop's
+hands client automatically uses its CPU model instead, so NPU depth and CPU
+hand tracking can run together. Selecting CPU changes the depth backend but
+leaves that system service enabled. The NPU README gives the commands to
+release the NPU back to NPU hand tracking.
+
+To watch live inference rate, measured DSP op busy time, and the model's
+VTCM/DDR memory-window usage:
+
+```bash
+~/.local/share/framedepth/npu-runtime/framedepth-npu-top
+```
 
 ## Requirements
 
@@ -92,8 +114,9 @@ firmware profile.
 - Chrome from Flathub (`com.google.Chrome`)
 - Developer Mode, and SSH or a terminal on the headset
 
-FrameDepth installs into your home folder only and needs no `sudo` (SteamOS
-keeps its root file system read-only).
+The FrameDepth app installs into your home folder (SteamOS keeps its root file
+system read-only). The default NPU backend also needs the one-time `sudo`
+daemon setup below; CPU-only use does not.
 
 ## Install a release (on the headset)
 
@@ -104,10 +127,13 @@ Downloads folder, then in a terminal there:
 ```bash
 cd ~/Downloads && f=$(ls -v framedepth-*-steamos-arm64.tar.gz | tail -1) && echo "$f"   # the newest download
 sha256sum -c "$f.sha256" && tar -xzf "$f" && cd "${f%.tar.gz}"
-bash install.sh                # ~/.local/share/framedepth, user service, extension files
+bash install.sh                # ~/.local/share/framedepth, user services, extension files
+sudo bash ~/.local/share/framedepth/npu-runtime/install_on_frame.sh
 ```
 
-Nothing to build. Go on to [Load the extension](#load-the-extension).
+Nothing to build. The second command enables the default NPU backend on a
+supported Steam Frame; skip it only for CPU-only use. Go on to
+[Load the extension](#load-the-extension).
 
 ## Build from source (on the headset)
 
@@ -119,8 +145,10 @@ and about 0.5 GB of disk.
 ```bash
 git clone https://github.com/JakeGreen2145/FraneDepthNpu.git && cd FraneDepthNpu
 bash scripts/fetch-deps.sh     # pinned sources into build-deps/
+bash scripts/fetch-npu-deps.sh # pinned FrameNPU source for the default backend
 bash scripts/build.sh          # LiteRT and ncnn once (long), then the companion
-bash packaging/install.sh      # ~/.local/share/framedepth, user service, extension files
+bash packaging/install.sh      # ~/.local/share/framedepth, user services, extension files
+sudo bash ~/.local/share/framedepth/npu-runtime/install_on_frame.sh
 ```
 
 `bash packaging/make-release.sh` packs the build as a release archive in
@@ -152,6 +180,23 @@ gone first, Chrome shows an error), then run
 `bash ~/.local/share/framedepth/uninstall.sh`. If Chrome's Steam shortcut uses
 the launcher below, set it back too (uninstall.sh says so). Delete the
 downloaded archive and its unpacked folder yourself.
+
+## 3D Video from Steam's library
+
+The **3D Video** shortcut starts FrameDepth's companion and opens the controls
+in Chromium. It needs the `org.chromium.Chromium` Flatpak and the installed
+FrameDepth extension files. On the first launch, 3D turns on automatically.
+Use **Open a browser tab** to watch a video in the same Chromium profile.
+The switch, depth strength, edge detail, and caption preference are saved in
+that profile.
+
+The installer also adds **3D Video** to the desktop app launcher and to
+**Frametop → Recorders and tools**.
+
+To register the shortcut, run the installed `add-steam-3d-video.py` with your
+Steam account's `config/shortcuts.vdf` and the installed `steam-3d-video.sh`.
+It adds a non-Steam library entry and backs up the original file. Restart
+Steam to load the entry if it was already running.
 
 ## Recommended: Chrome from Steam's library
 

@@ -38,6 +38,18 @@
   "sharpen": {
     "message": "Sharpen"
   },
+  "backend": {
+    "message": "Processing"
+  },
+  "backendNpu": {
+    "message": "NPU (recommended)"
+  },
+  "backendCpu": {
+    "message": "CPU"
+  },
+  "backendHelp": {
+    "message": "NPU uses the headset’s AI accelerator. Depth detail applies to CPU processing."
+  },
   "detail": {
     "message": "Depth detail"
   },

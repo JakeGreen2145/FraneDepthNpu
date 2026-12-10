@@ -6,7 +6,7 @@
   "description": "__MSG_appDescription__",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuo/8WAOri3Ufj4HUc+0qp00SNAQMnmQUfamhE3+qPOIlUlUC6K7ZyeP2/ETWq3ny/PMMzsTOGngiOMaQrhdEmnG5qCwI1noBjX3V8QZ9XCqJOo7r1g9N5zAbJh5/1PDkwHUlDWrDBiZD/T+l7UiscnAAEyGdwF8OTRv9XKHf1U27nOpS2Jx8zqbjJEJm/sj5CGMwfLqPsjh7HAh3c+9LS9PvLNtSTsH+rRx1tYr8Klvpv+70M9Zv3ITH9pt7MMzcmz1bXGBPVMGH/bWEjpHnH5vz1ooqxOy78r/KfhKodCx9MSlS7YrlIybO4AtyZ2NllG7cK7Osn8h2YQ2m4ZMS2QIDAQAB",
   "permissions": ["storage", "scripting"],
-  "host_permissions": ["http://127.0.0.1:47321/*", "http://*/*", "https://*/*"],
+  "host_permissions": ["http://127.0.0.1:47321/*", "http://127.0.0.1:47322/*", "http://*/*", "https://*/*"],
   "background": { "service_worker": "sw.js" },
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*"],

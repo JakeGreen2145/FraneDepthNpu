@@ -1,22 +1,33 @@
 [Unit]
 Description=FrameDepth Hexagon v75 NPU depth service (framedepth-npud)
-After=dsp_service.service
+After=dsp_service.service ft-npud.service
 Conflicts=ft-npud.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/home/.steamos/offload/var/lib/ft-npud/python/bin/python3 -I -B \
-    /home/steamos/FraneDepthNpu/npu-runtime/framedepth_npud.py \
-    --model /home/steamos/FraneDepthNpu/npu-runtime/zipdepth_512x288.zdi8 \
-    --image /home/steamos/FraneDepthNpu/npu-runtime/zipdepth_i8_link.bin \
-    --loader /home/steamos/FraneDepthNpu/npu-runtime/teacher_link_loader.fjob \
-    --framenpu /home/steamos/FraneDepthNpu/build-deps/framenpu \
+ExecStart=/home/.steamos/offload/var/lib/framedepth-npud/python/bin/python3 -I -B \
+    /home/.steamos/offload/var/lib/framedepth-npud/framedepth_npud.py \
+    --model /home/.steamos/offload/var/lib/framedepth-npud/zipdepth_512x288.zdi8 \
+    --image /home/.steamos/offload/var/lib/framedepth-npud/zipdepth_i8_link.bin \
+    --loader /home/.steamos/offload/var/lib/framedepth-npud/teacher_link_loader.fjob \
+    --framenpu /home/.steamos/offload/var/lib/framedepth-npud/framenpu \
     --serve --sock /run/framedepth-npud/depth.sock --uid 1000 --cpus 7
 CPUAffinity=7
 RuntimeDirectory=framedepth-npud
 RuntimeDirectoryMode=0755
 KillSignal=SIGTERM
-TimeoutStopSec=10
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=read-only
+# Prove and enforce that no Frametop/user installation is used at runtime.
+InaccessiblePaths=/home/steamos /home/.steamos/offload/var/lib/ft-npud
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

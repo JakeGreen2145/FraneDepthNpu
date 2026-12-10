@@ -35,7 +35,7 @@ rm -rf -- "$ext" "$profile" "$out"
 mkdir -p "$out"
 touch "$out/.fd-live-out"
 cp -r "$root/extension" "$ext"
-sed -i 's/127\.0\.0\.1:47321/127.0.0.1:47399/' "$ext/sw.js" "$ext/manifest.json"
+sed -i -e 's/127\.0\.0\.1:47321/127.0.0.1:47399/g' -e 's/127\.0\.0\.1:47322/127.0.0.1:47399/g' "$ext/sw.js" "$ext/manifest.json"
 [[ -z ${FD_DETAIL:-} ]] || sed -i "s/detail: 0,/detail: $FD_DETAIL,/" "$ext/content.js"
 pids=()
 cleanup() {

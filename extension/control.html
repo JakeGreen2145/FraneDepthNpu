@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D Video</title>
+<style>
+  :root { color-scheme: dark; background: #101722; color: #f3f6fb; font: 20px system-ui, sans-serif; }
+  main { width: min(680px, calc(100% - 48px)); margin: 7vh auto; }
+  h1 { font-size: 48px; margin: 0 0 22px; }
+  section { background: #1a2637; border: 1px solid #34445a; border-radius: 18px; padding: 24px; }
+  section + section { margin-top: 16px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+  .row + .row { margin-top: 22px; }
+  p { color: #bac8d9; margin: 8px 0 0; font-size: 17px; }
+  button, select { font: inherit; padding: 10px 16px; border: 1px solid #526782; border-radius: 10px; color: inherit; background: #26374d; cursor: pointer; }
+  #switch { min-width: 100px; font-weight: 700; }
+  #switch[aria-checked="true"] { background: #7ee1b0; border-color: #7ee1b0; color: #102b21; }
+  :focus-visible { outline: 3px solid #8dbeff; outline-offset: 4px; }
+  input[type=range] { width: min(230px, 42%); accent-color: #7ee1b0; }
+  input[type=checkbox] { width: 28px; height: 28px; accent-color: #7ee1b0; }
+  #browse { margin-top: 20px; }
+</style>
+<main>
+  <h1>3D Video</h1>
+  <section>
+    <div class="row">
+      <div><strong id="conversion-label">3D conversion</strong><p>Give videos depth as they play.</p></div>
+      <button id="switch" type="button" role="switch" aria-labelledby="conversion-label" aria-checked="false" disabled>Off</button>
+    </div>
+    <p id="status" role="status"></p>
+  </section>
+  <section aria-label="3D settings">
+    <div class="row"><label for="backend">Processing</label><select id="backend"><option value="npu">NPU (recommended)</option><option value="cpu">CPU</option></select></div>
+    <p id="backend-help">NPU uses the headset’s AI accelerator. Frametop hand tracking uses its CPU model while the NPU depth service runs. Depth detail applies to CPU processing.</p>
+    <div class="row"><label for="strength">Depth strength</label><input id="strength" type="range" min="0" max="3" step="0.05"></div>
+    <div class="row"><label for="detail">Depth detail</label><select id="detail"><option value="0">Balanced</option><option value="2">Sharper edges</option></select></div>
+    <div class="row"><label for="subtitles">Keep captions flat</label><input id="subtitles" type="checkbox"></div>
+  </section>
+  <button id="browse" type="button">Open a browser tab</button>
+</main>
+<script src="control.js"></script>
+</html>

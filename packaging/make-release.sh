@@ -27,8 +27,12 @@ bash packaging/install.sh --stage "dist/$name"
 cat > "dist/$name/README.txt" <<EOF
 FrameDepth $version for the Steam Frame (SteamOS, arm64), prebuilt.
 
-Install, in a terminal on the headset (no sudo, home folder only):
+Install the app in a terminal on the headset (home folder only):
   bash install.sh
+Enable the default NPU backend once on a supported Steam Frame:
+  sudo bash ~/.local/share/framedepth/npu-runtime/install_on_frame.sh
+The archive includes the NPU daemon, CPython, NumPy, FrameNPU and all model
+files. No Frametop NPU installation, QNN, pip or runtime download is needed.
 Then in Chrome: chrome://extensions -> Developer mode -> Load unpacked ->
 Downloads/framedepth-extension, click the FrameDepth icon and turn 3D on.
 After an update, reload FrameDepth in chrome://extensions.
@@ -36,7 +40,7 @@ Remove: bash ~/.local/share/framedepth/uninstall.sh
 
 License: GPL-3.0-only (app/licenses/LICENSE). Third-party components and
 their licenses: app/licenses/. Source: tag v$version of
-https://github.com/guix8/framedepth, and the third-party sources this build
+https://github.com/JakeGreen2145/FraneDepthNpu, and the third-party sources this build
 uses in framedepth-$version-deps-src.tar.gz on the same release page.
 EOF
 # fixed owner and order, so the archive depends only on the files

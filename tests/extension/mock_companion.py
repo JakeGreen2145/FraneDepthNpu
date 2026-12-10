@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # SPDX-FileCopyrightText: 2026 FrameDepth contributors
-# A stand-in for framedepth-companion on a PC (127.0.0.1:47321), for testing
-# the extension without a headset: answers hello -> ready and view on -> ok
+# Stand-ins for the CPU (127.0.0.1:47321) and default NPU (47322) companions
+# on a PC, for testing the extension without a headset: answers hello -> ready and view on -> ok
 # (with the marker) and logs every JSON message it gets to LOG. VERSION is
 # the version it reports in ready (none, like a companion before 0.4.1, if left out).
 #   python -I mock_companion.py LOG [VERSION]
-import base64, hashlib, json, socket, struct, sys, time
+import base64, hashlib, json, select, socket, struct, sys, time
 
 LOG = sys.argv[1]
 VERSION = sys.argv[2] if len(sys.argv) > 2 else None
 ORIGIN = 'chrome-extension://bmhflpdnkcbkfooeloiabjnpinajmnfl'
-ls = socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-ls.bind(('127.0.0.1', 47321)); ls.listen(4)
+listeners = []
+for port in (47321, 47322):
+    ls = socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(('127.0.0.1', port)); ls.listen(4)
+    listeners.append(ls)
 log = open(LOG, 'a', encoding='utf-8')
 
 def frame(s, text):
@@ -57,7 +60,9 @@ def serve(c):
         elif t == 'stats': frame(c, json.dumps({'type': 'stats', 'fps': 0, 'frameFps': 0, 'videoFps': video_fps, 'grabMs': 0, 'warpMs': 0, 'mapsPerSecond': 0, 'modelMs': 0, 'ageMs': 0}))
 
 while True:
-    c, _ = ls.accept()
-    try: serve(c)
-    except Exception as e: log.write(f'client gone: {e}\n'); log.flush()
-    finally: c.close()
+    readable, _, _ = select.select(listeners, [], [])
+    for ls in readable:
+        c, _ = ls.accept()
+        try: serve(c)
+        except Exception as e: log.write(f'client gone: {e}\n'); log.flush()
+        finally: c.close()

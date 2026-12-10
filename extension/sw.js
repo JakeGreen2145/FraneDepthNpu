@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // SPDX-FileCopyrightText: 2026 FrameDepth contributors
-// FrameDepth service worker: the only part that talks to framedepth-companion
-// (ws://127.0.0.1:47321), with small JSON messages (view on/off, picture
+// FrameDepth service worker: the only part that talks to the CPU companion
+// (port 47321) or NPU companion (47322), with small JSON messages (view on/off, picture
 // rectangle, settings, stats). Content scripts reach it through a runtime
 // port, so page CSP and local-network prompts never apply.
-const COMPANION = 'ws://127.0.0.1:47321';
-const DEFAULTS = { enabled: false, strength: 0.9, popout: 50, smooth: 3, sharpen: 0, detail: 0, subtitles: 1, scrollflat: 1 };
+const COMPANIONS = { cpu: 'ws://127.0.0.1:47321', npu: 'ws://127.0.0.1:47322' };
+const DEFAULTS = { enabled: false, backend: 'npu', strength: 0.9, popout: 50, smooth: 3, sharpen: 0, detail: 0, subtitles: 1, scrollflat: 1 };
+let backend = DEFAULTS.backend;
+let backendReady = false;
+let backendChanged = false;   // an explicit change wins over the first storage read
 
 const log = (...a) => {
   console.log('[FrameDepth sw]', ...a);
@@ -34,16 +37,17 @@ const send = (data) => {
 const sendHoles = () => send({ type: 'holes', rects: popupRect ? [popupRect] : [] });
 
 function connect() {
-  if (ws) return;
+  if (ws || !backendReady) return;
+  const companion = COMPANIONS[backend];
   // while the companion is not there, the popup says so; "connecting" between
   // the tries every 2 s made it flicker between the two (review 2026-10-31)
   if (!busy && !unreached && !helloFailed) status('connecting');
-  log('connecting to', COMPANION);
+  log('connecting to', companion);
   // busy holds only while the companion keeps turning this profile away: a
   // socket that closes without saying so (the companion gone) ends it, or the
   // popup said "another profile" for good (review 2026-10-31)
   let refused = false;
-  try { ws = new WebSocket(COMPANION); } catch (e) { log('WebSocket failed', String(e)); status('error', { error: String(e) }); return; }
+  try { ws = new WebSocket(companion); } catch (e) { log('WebSocket failed', String(e)); status('error', { error: String(e) }); return; }
   // the depth detail comes with the hello, so the companion loads that model
   // first (settings follow only after ready)
   ws.onopen = () => {
@@ -251,8 +255,25 @@ chrome.commands.onCommand.addListener(async (cmd) => {
   if (value !== s[key]) await chrome.storage.local.set({ [key]: value, presetChanged: s.preset !== 'custom' });
 });
 
-chrome.storage.local.get(DEFAULTS).then((s) => chrome.action.setBadgeText({ text: s.enabled ? '3D' : '' }));
+function selectBackend(value) {
+  const next = value === 'cpu' ? 'cpu' : 'npu';
+  if (next === backend) return;
+  backend = next;
+  // The other companion has its own model and view. Reconnect through the
+  // ordinary close path so the current tab asks for its view again on ready.
+  busy = false; unreached = false; helloFailed = false;
+  if (ws) ws.close();
+  else if (ports.size) connect();
+}
+
+chrome.storage.local.get(DEFAULTS).then((s) => {
+  if (!backendChanged) selectBackend(s.backend);
+  backendReady = true;
+  if (ports.size) connect();
+  chrome.action.setBadgeText({ text: s.enabled ? '3D' : '' });
+});
 chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && ch.backend) { backendChanged = true; selectBackend(ch.backend.newValue); }
   if (area === 'local' && ch.enabled) chrome.action.setBadgeText({ text: ch.enabled.newValue ? '3D' : '' });
   // 3D off: the companion is let go at once, so another profile waiting for
   // it gets it within its 10 s retry (it waited out the 30 s linger first)

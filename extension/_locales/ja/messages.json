@@ -38,6 +38,18 @@
   "sharpen": {
     "message": "シャープ"
   },
+  "backend": {
+    "message": "処理デバイス"
+  },
+  "backendNpu": {
+    "message": "NPU（推奨）"
+  },
+  "backendCpu": {
+    "message": "CPU"
+  },
+  "backendHelp": {
+    "message": "NPU はヘッドセットの AI アクセラレーターを使用します。奥行きの精度は CPU 処理に適用されます。"
+  },
   "detail": {
     "message": "奥行きの精度"
   },

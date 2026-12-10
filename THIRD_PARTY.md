@@ -2,8 +2,9 @@
 
 FrameDepth itself is GPL-3.0-only. This repository contains only FrameDepth's
 own sources, the converted ZipDepth models in `models/` and test pages; the
-components marked *fetched* are downloaded by `scripts/fetch-deps.sh` at the
-pinned versions below and built on the headset.
+components marked *fetched* are downloaded by `scripts/fetch-deps.sh` or
+`scripts/fetch-npu-deps.sh` at the pinned versions below and built or packaged
+on the headset.
 
 | Component | Used for | How it reaches the build | License |
 |---|---|---|---|
@@ -15,7 +16,9 @@ pinned versions below and built on the headset.
 | [TensorFlow Lite / LiteRT](https://github.com/tensorflow/tensorflow) 2.21.0 with XNNPACK, abseil, ruy, Eigen and others it fetches | CPU inference (C API); linked statically | fetched | Apache-2.0 (dependencies: BSD, Apache-2.0, MIT, MPL-2.0 for Eigen; full list in Moonlight XR's `assets/depth/third_party_LICENSES.txt`) |
 | [OpenVR](https://github.com/ValveSoftware/openvr) 2.12.14 header | SteamVR overlay API; the client library is SteamVR's own (`/opt/steamvr/bin/linuxarm64/libopenvr_api.so`) | fetched (header only) | BSD-3-Clause |
 | [ONNX Runtime](https://onnxruntime.ai/) and [QNN plugin](https://github.com/onnxruntime/onnxruntime-qnn) | Optional QNN HTP inference for a locally supplied ONNX model | ORT SDK provided at build time and QNN plugin provided at runtime | MIT for ONNX Runtime sources and QNN plugin sources. The Qualcomm runtime libraries are separately licensed. |
-| [FrameNPU / framenpu-cdsp](https://github.com/NatTheDyke/framenpu-cdsp) `bf54e6f` | Optional direct CDSP/HMX execution for the ZipDepth NPU daemon | full source checkout fetched at the pinned revision by `scripts/fetch-npu-deps.sh`; one generated 4 KiB loader is included | MIT; see its `LICENSE` and `THIRD_PARTY_NOTICES.md` |
+| [FrameNPU / framenpu-cdsp](https://github.com/NatTheDyke/framenpu-cdsp) `bf54e6f` | Direct CDSP/HMX execution for the ZipDepth NPU daemon | full source checkout fetched at the pinned revision by `scripts/fetch-npu-deps.sh` and included in releases for the root-owned runtime install; one generated 4 KiB loader is included | MIT; see its `LICENSE` and `THIRD_PARTY_NOTICES.md` |
+| [CPython](https://www.python.org/) 3.12.16 via [python-build-standalone](https://github.com/astral-sh/python-build-standalone) `20261208` | Self-contained ARM64 interpreter for the NPU daemon | hash-pinned `install_only_stripped` archive fetched by `scripts/fetch-npu-deps.sh` and included in releases, including its license files | PSF-2.0 and bundled-library licenses included in the archive |
+| [NumPy](https://numpy.org/) 2.5.5 | NPU model planning, staging and output handling | hash-pinned ARM64 CPython 3.12 wheel fetched by `scripts/fetch-npu-deps.sh` and included in releases, including its license files | BSD-3-Clause, 0BSD, MIT, Zlib and CC0-1.0; see the wheel's license files |
 | pnnx (part of ncnn) | converting ZipDepth to ncnn, offline only | not part of the build | BSD-3-Clause |
 | GCC runtime (libstdc++, libgcc) | linked statically into the companion | the build's toolchain | GPL-3.0 with the GCC Runtime Library Exception |
 

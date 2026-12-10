@@ -5,10 +5,11 @@
 # from Chrome yourself in chrome://extensions (its settings live in Chrome).
 set -euo pipefail
 dest="$HOME/.local/share/framedepth"
-unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/framedepth-companion.service"
+unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 ext="$HOME/Downloads/framedepth-extension"
-systemctl --user disable --now framedepth-companion.service 2>/dev/null || true
-rm -f -- "$unit"
+systemctl --user disable --now framedepth-companion.service framedepth-companion-npu.service 2>/dev/null || true
+rm -f -- "$unit_dir/framedepth-companion.service" "$unit_dir/framedepth-companion-npu.service"
+rm -f -- "${XDG_DATA_HOME:-$HOME/.local/share}/applications/org.framedepth.Video3D.desktop"
 systemctl --user daemon-reload 2>/dev/null || true
 for d in "$dest" "$ext"; do
   if [[ -e $d ]]; then
@@ -17,6 +18,10 @@ for d in "$dest" "$ext"; do
   fi
 done
 echo 'Removed FrameDepth. Remove "FrameDepth" in chrome://extensions as well.'
+if systemctl list-unit-files framedepth-npud.service --no-legend 2>/dev/null | grep -q '^framedepth-npud.service'; then
+  echo 'The privileged NPU service is separate. To remove its boot registration and restore NPU hand tracking, run:'
+  echo '  sudo systemctl disable --now framedepth-npud.service && sudo systemctl start ft-npud.service'
+fi
 # A Steam shortcut that starts Chrome through the launcher removed above no
 # longer starts at all
 if grep -qsF "$dest/steam-chrome/" "$HOME"/.local/share/Steam/userdata/*/config/shortcuts.vdf; then

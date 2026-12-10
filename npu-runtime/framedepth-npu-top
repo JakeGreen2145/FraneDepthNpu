@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: 2026 FrameNPU contributors
+"""Live FrameDepth NPU workload and memory-window monitor.
+
+No NumPy, root, or second inference connection is needed. The daemon publishes
+/run/framedepth-npud/stats.json; this tool only differences its counters.
+"""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+
+def read_stats(path: Path):
+    with path.open(encoding="utf-8") as stream:
+        data = json.load(stream)
+    if data.get("version") != 1:
+        raise ValueError(f"Unsupported FrameDepth NPU stats version in {path}")
+    return data
+
+
+def mib(value):
+    return value / 1048576.0
+
+
+def percent(part, whole):
+    return 100.0 * part / whole if whole else 0.0
+
+
+def bar(value, width=24):
+    filled = round(max(0.0, min(100.0, value)) * width / 100.0)
+    return "#" * filled + "-" * (width - filled)
+
+
+def measurement(previous, current, elapsed):
+    frames = max(0, current["frames"] - previous["frames"])
+    dsp_s = max(0.0, current["total_dsp_s"] - previous["total_dsp_s"])
+    wall_s = max(0.0, current["total_wall_s"] - previous["total_wall_s"])
+    return {
+        "sample_seconds": elapsed,
+        "frames": frames,
+        "maps_per_second": frames / elapsed,
+        "dsp_busy_percent": 100.0 * dsp_s / elapsed,
+        "job_wall_busy_percent": 100.0 * wall_s / elapsed,
+        "last_dsp_ms": current["last_dsp_ms"],
+        "last_wall_ms": current["last_wall_ms"],
+        "client_connected": current["client_connected"],
+        "total_frames": current["frames"],
+        "width": current["width"],
+        "height": current["height"],
+        "memory": current["memory"],
+    }
+
+
+def human(result):
+    m = result["memory"]
+    dsp = result["dsp_busy_percent"]
+    lines = [
+        f"FrameDepth NPU top  {time.strftime('%H:%M:%S')}  ({result['sample_seconds']:.2f} s sample)",
+        "",
+        f"Workload       {result['width']}x{result['height']}  "
+        f"client {'connected' if result['client_connected'] else 'idle'}"
+        f"  ({result['frames']} maps this sample)",
+        f"Throughput     {result['maps_per_second']:6.1f} maps/s  "
+        f"last DSP {result['last_dsp_ms']:5.2f} ms  last job {result['last_wall_ms']:5.2f} ms",
+        f"DSP op busy    {dsp:6.1f}%  [{bar(dsp)}]",
+        f"Job wall busy  {result['job_wall_busy_percent']:6.1f}%  (DSP + host staging/IPC work)",
+        "",
+        f"VTCM scratch   {mib(m['vtcm_scratch_peak_bytes']):6.2f} / {mib(m['vtcm_scratch_capacity_bytes']):.2f} MiB"
+        f"  ({percent(m['vtcm_scratch_peak_bytes'], m['vtcm_scratch_capacity_bytes']):5.1f}% peak window)",
+        f"VTCM resident  {mib(m['vtcm_resident_bytes']):6.2f} / {mib(m['vtcm_resident_capacity_bytes']):.2f} MiB"
+        f"  ({percent(m['vtcm_resident_bytes'], m['vtcm_resident_capacity_bytes']):5.1f}% reserved)",
+        f"DDR window     {mib(m['ddr_peak_bytes']):6.2f} / {mib(m['ddr_capacity_bytes']):.2f} MiB"
+        f"  ({percent(m['ddr_peak_bytes'], m['ddr_capacity_bytes']):5.1f}% peak; {mib(m['ddr_static_bytes']):.2f} MiB static)",
+        "",
+        "Memory figures are plan high-water/reservations in this runtime's assigned",
+        "windows, not whole-chip free space. DSP busy sums measured model op time;",
+        "it is not a global Qualcomm utilization counter.",
+    ]
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stats", type=Path, default=Path("/run/framedepth-npud/stats.json"), help=argparse.SUPPRESS)
+    parser.add_argument("--interval", type=float, default=1.0, help="sample interval in seconds (default: 1)")
+    parser.add_argument("--count", type=int, default=0, help="samples to print (default: forever)")
+    parser.add_argument("--once", action="store_true", help="print one sample and exit")
+    parser.add_argument("--json", action="store_true", help="print one machine-readable sample and exit")
+    args = parser.parse_args()
+    if args.interval <= 0:
+        parser.error("--interval must be positive")
+    if args.count < 0:
+        parser.error("--count must not be negative")
+    count = 1 if args.once or args.json else args.count
+    previous = None
+    previous_at = 0.0
+    shown = 0
+    try:
+        while True:
+            try:
+                current = read_stats(args.stats)
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                if previous is None:
+                    print(f"FrameDepth NPU metrics are unavailable: {exc}", file=sys.stderr)
+                    return 1
+                previous = None
+                print(f"FrameDepth NPU daemon is offline: {exc}", file=sys.stderr)
+                time.sleep(args.interval)
+                continue
+            now = time.monotonic()
+            if previous is not None and current["pid"] == previous["pid"] and now > previous_at:
+                result = measurement(previous, current, now - previous_at)
+                if args.json:
+                    print(json.dumps(result, separators=(",", ":")), flush=True)
+                else:
+                    if shown and sys.stdout.isatty():
+                        print("\033[H\033[J", end="")
+                    elif shown:
+                        print()
+                    print(human(result), flush=True)
+                shown += 1
+                if count and shown >= count:
+                    return 0
+            previous, previous_at = current, now
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

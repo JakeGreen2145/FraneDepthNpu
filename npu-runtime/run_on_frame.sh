@@ -10,17 +10,13 @@ MODE="${1:-bench}"
 RES="${2:-512x288}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
-PY="${FD_NPU_PYTHON:-/home/.steamos/offload/var/lib/ft-npud/python/bin/python3}"
+PY="${FD_NPU_PYTHON:-$ROOT/build-deps/npu-python/bin/python3}"
 LOADER="${FD_NPU_LOADER:-$DIR/teacher_link_loader.fjob}"
 FRAMENPU="${FD_FRAMENPU:-$ROOT/build-deps/framenpu}"
-# Permit the existing Frametop research installation as a fallback, while
-# normal source installs use scripts/fetch-npu-deps.sh and the pinned loader.
-if [[ ! -d "$FRAMENPU/src/framenpu" ]]; then
-    FRAMENPU="/home/.steamos/offload/var/lib/ft-npud/app/framenpu"
-fi
-if [[ ! -f "$LOADER" ]]; then
-    LOADER="/home/.steamos/offload/var/lib/ft-npud/app/spikes/hmx/link/teacher_link_loader.fjob"
-fi
+[[ -x $PY && -d $FRAMENPU/src/framenpu && -f $LOADER ]] || {
+    echo 'Missing the self-contained NPU dependencies; run bash scripts/fetch-npu-deps.sh first.' >&2
+    exit 1
+}
 
 if [[ -f "$DIR/zipdepth_${RES}.zdi8" && -f "$DIR/zipdepth_i8_link.bin" ]]; then
     MODEL="$DIR/zipdepth_${RES}.zdi8"

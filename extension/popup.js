@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // SPDX-FileCopyrightText: 2026 FrameDepth contributors
-const DEFAULTS = { enabled: false, strength: 0.9, popout: 50, smooth: 3, sharpen: 0, detail: 0, subtitles: 1, scrollflat: 1, preset: 'custom', presetEdits: {}, presetChanged: false };
+const DEFAULTS = { enabled: false, backend: 'npu', strength: 0.9, popout: 50, smooth: 3, sharpen: 0, detail: 0, subtitles: 1, scrollflat: 1, preset: 'custom', presetEdits: {}, presetChanged: false };
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // Text in the browser's language (_locales: en, ko, ja; English otherwise)
@@ -14,6 +14,8 @@ function render(s) {
   $('popout').value = s.popout; $('popoutVal').textContent = s.popout;
   $('smooth').value = s.smooth; $('smoothVal').textContent = s.smooth;
   $('sharpen').value = s.sharpen; $('sharpenVal').textContent = s.sharpen > 0 ? Number(s.sharpen).toFixed(1) : t('valueOff');
+  $('backend').value = s.backend;
+  $('detail').disabled = s.backend === 'npu';
   $('detail').value = String(s.detail);
   $('preset').value = s.preset;
   // a scene type: save the values as it, or bring back its own
@@ -180,6 +182,7 @@ $('preset').onchange = async () => {
                                    ...(p in PRESETS ? presetValues(p, { presetEdits: edits }) : edits.custom || {}) });
   render({ ...(await chrome.storage.local.get(DEFAULTS)) });
 };
+$('backend').onchange = () => chrome.storage.local.set({ backend: $('backend').value === 'cpu' ? 'cpu' : 'npu' });
 for (const key of PRESET_KEYS) {
   $(key).oninput = async () => {
     const value = Number($(key).value), s = await chrome.storage.local.get(DEFAULTS);

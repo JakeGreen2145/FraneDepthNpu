@@ -554,6 +554,88 @@ def create_memfd_shm(width: int, height: int):
     return fd, mm, rgb_off, depth_off
 
 
+class ServeMetrics:
+    """Low-overhead, read-only snapshots for framedepth-npu-top.
+
+    The memory figures are the offline plan's high-water marks and fixed
+    reservations, not a claim about free memory elsewhere in the chip. DSP
+    seconds are the sum of the model's measured per-op times. The top tool
+    differences these cumulative counters; it never opens an inference client.
+    """
+
+    def __init__(self, runner: ZipDepthRunner, directory: Path, log):
+        self.path = directory / "stats.json"
+        self.tmp = directory / ".stats.json.tmp"
+        self.log = log
+        self.frames = 0
+        self.connected = False
+        self.total_dsp_s = 0.0
+        self.total_wall_s = 0.0
+        self.last_dsp_ms = 0.0
+        self.last_wall_ms = 0.0
+        self.last_write = 0.0
+        self.write_failed = False
+        module = ZPI8 if runner.is_i8 else ZP
+        p = runner.plan
+        self.static = {
+            "version": 1,
+            "pid": os.getpid(),
+            "started_at": time.time(),
+            "width": p["width"],
+            "height": p["height"],
+            "memory": {
+                "vtcm_scratch_peak_bytes": p["vtcm_peak_bytes"],
+                "vtcm_scratch_capacity_bytes": module.VTCM_SIZE,
+                "vtcm_resident_bytes": p["blob_used_bytes"],
+                "vtcm_resident_capacity_bytes": module.BLOB_SIZE,
+                "ddr_peak_bytes": p["ddr_peak_bytes"],
+                "ddr_capacity_bytes": module.WIN_SIZE,
+                "ddr_static_bytes": len(p["ddr_static_bytes"]),
+            },
+        }
+
+    def record(self, frames: int, dsp_ms: float, wall_ms: float):
+        self.frames = frames
+        self.last_dsp_ms = dsp_ms
+        self.last_wall_ms = wall_ms
+        self.total_dsp_s += dsp_ms / 1000.0
+        self.total_wall_s += wall_ms / 1000.0
+        self.write()
+
+    def write(self, force: bool = False):
+        now = time.monotonic()
+        if not force and now - self.last_write < 0.25:
+            return
+        self.last_write = now
+        data = {
+            **self.static,
+            "updated_at": time.time(),
+            "monotonic": now,
+            "frames": self.frames,
+            "client_connected": self.connected,
+            "total_dsp_s": self.total_dsp_s,
+            "total_wall_s": self.total_wall_s,
+            "last_dsp_ms": self.last_dsp_ms,
+            "last_wall_ms": self.last_wall_ms,
+        }
+        try:
+            with self.tmp.open("w", encoding="utf-8") as stream:
+                json.dump(data, stream, separators=(",", ":"))
+            os.chmod(self.tmp, 0o644)
+            os.replace(self.tmp, self.path)
+        except OSError as exc:
+            if not self.write_failed:
+                self.log(f"metrics snapshot unavailable: {exc}")
+                self.write_failed = True
+
+    def close(self):
+        try:
+            self.path.unlink()
+            self.tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def serve_loop(runner: ZipDepthRunner, sock_path: Path, uid: int, log):
     p = runner.plan
     W, H = p["width"], p["height"]
@@ -582,6 +664,8 @@ def serve_loop(runner: ZipDepthRunner, sock_path: Path, uid: int, log):
     signal.signal(signal.SIGINT, on_sig)
 
     frames = 0
+    metrics = ServeMetrics(runner, sock_path.parent, log)
+    metrics.write(force=True)
     log(f"serving {W}x{H} ZipDepth on {sock_path} (uid={uid})")
     try:
         while not stopping:
@@ -590,6 +674,8 @@ def serve_loop(runner: ZipDepthRunner, sock_path: Path, uid: int, log):
             except socket.timeout:
                 continue
             log("client connected")
+            metrics.connected = True
+            metrics.write(force=True)
             try:
                 # Send 64-byte header + memfd via SCM_RIGHTS
                 hdr = bytes(shm[:64])
@@ -610,6 +696,7 @@ def serve_loop(runner: ZipDepthRunner, sock_path: Path, uid: int, log):
                         IPC_HDR.pack_into(
                             shm, 0, IPC_MAGIC, IPC_VERSION, W, H, rgb_off, depth_off, dsp_ms, wall_ms, frames
                         )
+                        metrics.record(frames, dsp_ms, wall_ms)
                         conn.sendall(b"\x00")
                     except Exception as exc:
                         log(f"inference error: {exc}")
@@ -619,8 +706,11 @@ def serve_loop(runner: ZipDepthRunner, sock_path: Path, uid: int, log):
                 pass
             finally:
                 conn.close()
+                metrics.connected = False
+                metrics.write(force=True)
                 log(f"client disconnected (total frames={frames})")
     finally:
+        metrics.close()
         srv.close()
         if sock_path.exists():
             sock_path.unlink()
@@ -642,8 +732,9 @@ def main():
     ap.add_argument(
         "--framenpu",
         type=Path,
-        default=Path("/home/.steamos/offload/var/lib/ft-npud/app/framenpu"),
-        help="Path to framenpu checkout",
+        default=(HERE / "framenpu" if (HERE / "framenpu/src/framenpu").is_dir()
+                 else HERE.parent / "build-deps" / "framenpu"),
+        help="Path to the bundled framenpu checkout",
     )
     ap.add_argument("--bench", type=int, default=0, help="Run self-test + N benchmark frames and exit")
     ap.add_argument("--ref-rgb", type=Path, default=None, help="Optional .npy [H,W,3] f32 input for accuracy test")

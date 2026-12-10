@@ -4,20 +4,28 @@ This directory contains the ZipDepth-specific part of the native Steam Frame
 NPU backend: model export and planning, Hexagon v75 kernels, the host daemon,
 and the zero-copy IPC protocol used by `companion/npu_depth.cpp`.
 
-The generic CDSP implementation is **not vendored here**. It is a pinned source
-dependency on [FrameNPU / framenpu-cdsp](https://github.com/NatTheDyke/framenpu-cdsp)
+The generic CDSP implementation is a pinned source dependency on
+[FrameNPU / framenpu-cdsp](https://github.com/NatTheDyke/framenpu-cdsp)
 revision [`bf54e6fdd31eba8b327c58cb1e95ceabc735cdd2`](https://github.com/NatTheDyke/framenpu-cdsp/commit/bf54e6fdd31eba8b327c58cb1e95ceabc735cdd2).
-That revision matches the `framenpu` module and hardware-support API this
-runtime was validated with. Newer releases use the `framenpu_cdsp` plugin API
-and are not drop-in compatible.
+`scripts/fetch-npu-deps.sh` fetches that revision and includes it in releases.
+It matches the `framenpu` module and hardware-support API this runtime was
+validated with. Newer releases use the `framenpu_cdsp` plugin API and are not
+drop-in compatible.
+
+**Releases are self-contained.** They include CPython 3.12.16, NumPy 2.5.5,
+FrameNPU, the daemon, model, linked image, loader and native staging library.
+Installing or running one needs no network, pip, QNN/ONNX Runtime, Frametop
+installation, or Frametop's Python/FrameNPU files. The hardware still requires
+the documented stock SteamOS firmware and `dsp_service`; the app retains its
+ordinary SteamVR and Chromium requirements.
 
 ## Compatibility and safety
 
 - SM8650 / Hexagon v75 Steam Frame, CDSP ABI 9.
 - Validated on SteamOS 0.5.11 with `cdsp_sm8650.mbn` SHA-256
   `4f9fd567eb582c24f1f960a6525fafb0bd75733223ffa7ce8d6541cfd2a62b1c`.
-- Python 3.11+ and NumPy. The launcher defaults to the Python environment
-  shipped with the headset's Frametop NPU research installation.
+- The bundled standalone CPython 3.12.16 and NumPy 2.5.5 runtime. No system
+  Python packages or Frametop NPU research installation is used.
 - Root is required for HMX power setup. Native linked jobs are trusted DSP
   code, not sandboxed model data.
 - The daemon does not modify the firmware file on disk. On a clean exit it
@@ -40,9 +48,10 @@ sudo bash npu-runtime/run_on_frame.sh serve 512x288
 ```
 
 The launcher stops `ft-npud.service` while the daemon owns the NPU and restores
-it on exit. It selects `build-deps/framenpu` and the included, hash-checked
-`teacher_link_loader.fjob`. `FD_NPU_PYTHON`, `FD_FRAMENPU`, and
-`FD_NPU_LOADER` can override those paths.
+it on exit. It selects only `build-deps/npu-python`, `build-deps/framenpu` and
+the included, hash-checked `teacher_link_loader.fjob`. `FD_NPU_PYTHON`,
+`FD_FRAMENPU`, and `FD_NPU_LOADER` are developer overrides; none is needed for
+a normal install.
 
 Build the companion normally, then pin its depth model to the daemon socket:
 
@@ -61,20 +70,40 @@ RGB input and FP32 depth output live in a shared `memfd`; frames are not copied
 through socket payloads. The client accepts either a `.sock` path or an
 `npu://...` URL.
 
-### Optional systemd service
+### Install the systemd service
 
-The included unit assumes the repository is cloned at
-`/home/steamos/FraneDepthNpu`. After fetching the dependency:
+After fetching the dependency, run the one-time installer:
 
 ```bash
-sudo cp npu-runtime/framedepth-npud.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now framedepth-npud.service
+sudo bash npu-runtime/install_on_frame.sh
 ```
 
-The unit conflicts with `ft-npud.service` and runs the daemon on CPU 7. Stop
-it with `sudo systemctl stop framedepth-npud.service`, then restart
-`ft-npud.service` if hand tracking is needed.
+It copies the standalone Python+NumPy runtime, the runtime and the pinned
+FrameNPU source into the root-owned, read-only
+`/home/.steamos/offload/var/lib/framedepth-npud` tree before starting anything
+as root. `InaccessiblePaths` blocks `/home/steamos` and Frametop's NPU
+installation from the service, enforcing the self-contained contract. The
+service starts at boot and serves the app's NPU companion
+on `/run/framedepth-npud/depth.sock`. If startup or its self-test fails, the
+installer disables the depth service and restarts `ft-npud.service`.
+
+The unit conflicts with `ft-npud.service`: **NPU hand tracking is stopped while
+FrameDepth's NPU service owns the hardware**. Frametop's hands client falls
+back to its CPU model when that service is absent, so NPU depth and CPU hand
+tracking can run together. Two independent NPU daemons cannot safely share the
+current exclusive lease, HMX power state, linked-code reservation and DDR/VTCM
+reservations. Selecting CPU in the app changes the depth backend, but does not
+by itself release the NPU. To return the NPU to NPU hand tracking, select CPU
+and run:
+
+```bash
+sudo systemctl disable --now framedepth-npud.service
+sudo systemctl start ft-npud.service
+```
+
+Run `sudo systemctl enable --now framedepth-npud.service` to enable NPU depth
+again. The daemon runs on CPU 7 and restores its owned DSP memory and power
+state on a clean stop.
 
 ## Measured 512×288 results
 
@@ -102,6 +131,32 @@ Run the daemon's own benchmark and per-op profile with:
 ```bash
 sudo bash npu-runtime/run_on_frame.sh bench 512x288
 ```
+
+## Live NPU monitor
+
+With the system service running, no root or second inference client is needed:
+
+```bash
+~/.local/share/framedepth/npu-runtime/framedepth-npu-top
+# one JSON sample for scripts:
+~/.local/share/framedepth/npu-runtime/framedepth-npu-top --json
+```
+
+The monitor reports maps/s, the last DSP and whole-job times, measured DSP op
+busy %, whole-job wall busy %, and the model's VTCM/DDR figures. It samples the
+daemon's atomic `stats.json` snapshot once per second and adds no inference or
+hardware-profiling work. DSP busy is the sum of measured model operator times,
+not a Qualcomm global counter. CDSP powered time is not used: the daemon holds
+HMX power even when no client is connected, so powered time would overstate
+compute utilization.
+
+Memory figures are the offline plan's high-water marks and fixed reservations
+within this runtime's assigned windows, not a whole-chip free-memory report.
+For the current 512×288 INT8 model these are 1,957,888 / 1,957,888 bytes of
+scratch VTCM high-water, 5,299,200 / 5,300,864 bytes of resident VTCM, and a
+6,062,080-byte DDR high-water window (1,386,112 bytes static). Thus this model
+already fills its configured peak windows; that does not describe regions the
+runtime is not permitted to use.
 
 ## What belongs where
 
