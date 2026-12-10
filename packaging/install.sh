@@ -55,6 +55,7 @@ stage() { # source tree, target folder
   done
   install -m 755 "$tree/npu-runtime/install_on_frame.sh" "$app/npu-runtime/install_on_frame.sh"
   install -m 755 "$tree/npu-runtime/framedepth-npu-top" "$app/npu-runtime/framedepth-npu-top"
+  install -m 755 "$tree/npu-runtime/recover_on_frame.py" "$app/npu-runtime/recover_on_frame.py"
   cp -r "$deps/framenpu/src" "$deps/framenpu/tests" "$deps/framenpu/tools" "$app/build-deps/framenpu/"
   install -m 644 "$deps/framenpu/LICENSE" "$deps/framenpu/THIRD_PARTY_NOTICES.md" "$app/build-deps/framenpu/"
   cp -r "$deps/npu-python" "$app/build-deps/npu-python"
@@ -111,7 +112,10 @@ if ! systemctl --user show-environment >/dev/null 2>&1; then
   exit 1
 fi
 systemctl --user stop framedepth-companion.service framedepth-companion-npu.service 2>/dev/null || true
-rm -rf -- "$dest" "$ext"
+rm -rf -- "$dest"
+# Do not remove the extension directory while Chrome is running: an unpacked
+# extension whose path vanishes can be left disabled with a broken install
+# record. Update its files in place; the update note below asks for a reload.
 mkdir -p "$dest" "$ext" "$unit_dir"
 # marked at once, so a run that fails halfway can be repeated
 printf '%s\n' "$marker" > "$dest/.framedepth-install"

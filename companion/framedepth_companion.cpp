@@ -2292,6 +2292,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
     Rect grabbedRect, srcRect;
     uint64_t lastHash = 0, shown = 0, grabs = 0;
     const bool htpPlayback = !owner->htpModel.empty();
+    const bool benchmarkHidden = getenv("FD_BENCHMARK_HIDDEN") != nullptr;
     MatchedFrames pairedFrames;
     Rect pairedRect;
     int priorStereo = 0;
@@ -2702,7 +2703,7 @@ static void viewThread(Shared* sh, DepthOwner* owner) {
                 LOG("view started on %s", parentKey.c_str());
             }
         }
-        if (!vrv.o->IsOverlayVisible(parent)) {
+        if (!benchmarkHidden && !vrv.o->IsOverlayVisible(parent)) {
             // Hidden, or gone: Chrome's window closed, or SteamVR died without
             // a Quit event and our handles are dead. Checked every 3 s; the
             // extension is asked to start again, which connects anew if needed.

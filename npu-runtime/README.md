@@ -105,6 +105,26 @@ Run `sudo systemctl enable --now framedepth-npud.service` to enable NPU depth
 again. The daemon runs on CPU 7 and restores its owned DSP memory and power
 state on a clean stop.
 
+### Recovery after a DSP fault
+
+The unit uses `Restart=no`: a recovery fault stops the daemon instead of
+repeatedly submitting to a poisoned session. If its log reports
+`RecoveryRequired`, first stop clients and reset the stock DSP. This interrupts
+DSP/camera tracking briefly. Then restore the validated inactive HMX baseline
+and start depth again:
+
+```bash
+sudo systemctl stop framedepth-npud.service ft-npud.service
+sudo systemctl restart dsp_service.service
+sudo ~/.local/share/framedepth/npu-runtime/recover_on_frame.py
+sudo systemctl start framedepth-npud.service
+```
+
+The recovery script refuses to run while either NPU daemon is active, the stock
+operation gate is busy, or the HMX sequencer is busy. It uses the same
+`HmxPower.close()` restoration and verification as a clean session teardown.
+Do not use it to interrupt an active model or bypass a firmware incompatibility.
+
 ## Measured 512×288 results
 
 Measured on the supported headset with the included INT8 HMX model and linked
@@ -125,6 +145,15 @@ These numbers cover **depth inference and its IPC client**, not an end-to-end
 the Adreno GPU; guided upsampling and stereo rendering still do. The accuracy
 figure is for the included Sintel evaluation frame, not a multi-video quality
 study; see [TESTDATA.md](TESTDATA.md) for provenance.
+
+A 2026-12-09 live Chromium test with a 3840×2160 60 fps clip reached about
+**43–45 paired depth maps/drawings per second**, with 17–18 ms model time and
+about 33 ms capture preparation. Matched-frame mode intentionally presents the
+picture that belongs to the completed depth map, so its output rate is limited
+by the same pipeline rather than reaching 60 fps merely because Chromium
+decodes 60 fps. Exact pairing keeps measured depth/picture skew at 0 ms in this
+test, but does not eliminate the visible effect of a lower, uneven frame rate.
+Further inference/capture optimization is needed before claiming full 4K60.
 
 Run the daemon's own benchmark and per-op profile with:
 

@@ -13,8 +13,14 @@
 #   bash tests/live/run_live.sh WWW PAGE SECONDS OUT [DUMP_EVERY]
 # PAGE is a path under WWW with its query (video-loop.html?src=static.webm).
 # FD_DETAIL sets the depth detail the test extension starts with (0, 1, 2).
+# FD_NPU_MODEL pins the test companion to an NPU daemon socket, e.g.
+# /run/framedepth-npud/depth.sock (stop other NPU clients first).
+# FD_HIDDEN=1 runs capture/inference even when SteamVR hides the test overlay
+# (benchmark only; no frames are presented).
 # FD_CHROME_ARGS replaces the window size (--window-size=1600,1000), e.g.
 # "--window-size=1280,720 --force-device-scale-factor=1.5" as Steam's shortcut.
+# FD_CHROME_APP overrides the Flatpak app ID (default com.google.Chrome; use
+# org.chromium.Chromium on this headset).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 www=$1 page=$2 seconds=$3 out=$4 every=${5:-2}
@@ -37,6 +43,9 @@ touch "$out/.fd-live-out"
 cp -r "$root/extension" "$ext"
 sed -i -e 's/127\.0\.0\.1:47321/127.0.0.1:47399/g' -e 's/127\.0\.0\.1:47322/127.0.0.1:47399/g' "$ext/sw.js" "$ext/manifest.json"
 [[ -z ${FD_DETAIL:-} ]] || sed -i "s/detail: 0,/detail: $FD_DETAIL,/" "$ext/content.js"
+model_args=()
+[[ -z ${FD_NPU_MODEL:-} ]] || model_args=(--npu-model "$FD_NPU_MODEL")
+[[ -z ${FD_HIDDEN:-} ]] || export FD_BENCHMARK_HIDDEN=1
 pids=()
 cleanup() {
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
@@ -58,9 +67,9 @@ trap 'exit 1' INT TERM HUP PIPE   # through cleanup as well
 for port in 8731 9334 47399; do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then echo "port $port is in use: stop what holds it first" >&2; exit 1; fi
 done
-python3 -I -m http.server 8731 --bind 127.0.0.1 -d "$www" >/dev/null 2>&1 & pids+=($!)
-"$root/build/framedepth-companion" --port 47399 --assets "$assets" --dump "$out" "$every" > "$out/companion.log" 2>&1 & pids+=($!)
-flatpak run com.google.Chrome --user-data-dir="$profile" --remote-debugging-port=9334 --enable-unsafe-extension-debugging \
+python3 -I -m http.server 8731 --bind 127.0.0.1 -d "$www" > "$out/http.log" 2>&1 & pids+=($!)
+"$root/build/framedepth-companion" --port 47399 --assets "$assets" "${model_args[@]}" --dump "$out" "$every" > "$out/companion.log" 2>&1 & pids+=($!)
+flatpak run "${FD_CHROME_APP:-com.google.Chrome}" --user-data-dir="$profile" --remote-debugging-port=9334 --enable-unsafe-extension-debugging \
   --no-first-run --no-default-browser-check ${FD_CHROME_ARGS:---window-size=1600,1000} about:blank > "$out/chrome.log" 2>&1 & pids+=($!)
 for _ in $(seq 50); do curl -s http://127.0.0.1:9334/json/version >/dev/null && break; sleep 0.2; done
 # bring the test page's window up once its title is there, and again whenever
@@ -75,7 +84,10 @@ for _ in $(seq 50); do curl -s http://127.0.0.1:9334/json/version >/dev/null && 
   done
   while [[ -n $key ]]; do
     sleep 1
-    [[ -n $(shown_window "'$key'") ]] || { "$vrcmd" --showdashboard >/dev/null 2>&1; "$vrcmd" --showdashboard "$key" >/dev/null 2>&1; echo "shown in VR again: $key"; }
+    # Standby can hide the test window even while the dashboard itself stays
+    # visible. Reassert it every second, not only when its overlay disappears.
+    "$vrcmd" --showdashboard "$key" >/dev/null 2>&1
+    [[ -n $(shown_window "'$key'") ]] || echo "shown in VR again: $key"
   done ) & pids+=($!)
 FD_CLOSE=1 python3 -I "$root/tests/extension/drive_chrome.py" "$ext" "http://127.0.0.1:8731/$page" "$seconds" | tee "$out/drive.log"
 grep -E "listening|view started|view failed|view [0-9]|dump" "$out/companion.log" | tail -n 20

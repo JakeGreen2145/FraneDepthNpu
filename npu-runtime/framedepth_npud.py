@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import gc
 import hashlib
 import json
 import mmap
@@ -715,7 +716,13 @@ def serve_loop(runner: ZipDepthRunner, sock_path: Path, uid: int, log):
         if sock_path.exists():
             sock_path.unlink()
         del rgb_view, depth_view
-        shm.close()
+        gc.collect()
+        try:
+            shm.close()
+        except BufferError:
+            # An exception traceback can briefly keep a NumPy view alive. Do
+            # not let that hide the real inference/recovery exception.
+            log("shared memory still exported at shutdown")
         os.close(memfd)
 
 
